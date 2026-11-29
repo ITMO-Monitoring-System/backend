@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-var ErrLectureRunning = errors.New("нельзя редактировать работающую лекцию")
+var ErrLectureRunning = errors.New("сначала остановите лекцию")
 var ErrLectureRunFinished = errors.New("lecture run is already finished")
 
 type LectureRun struct {
