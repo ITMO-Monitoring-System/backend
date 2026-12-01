@@ -97,6 +97,7 @@ func New(d Dependencies) *mux.Router {
 	api.HandleFunc("/subjects", d.Subject.List).Methods("GET")
 	api.HandleFunc("/subjects/{id:[0-9]+}", d.Subject.GetByID).Methods("GET")
 	api.HandleFunc("/subjects/{id:[0-9]+}", d.Subject.Delete).Methods("DELETE")
+	api.Handle("/subjects/{id:[0-9]+}", jwtMW(http.HandlerFunc(d.Subject.Update))).Methods(http.MethodPut)
 	api.HandleFunc("/subjects/by-name/{name}", d.Subject.GetByName).Methods("GET")
 
 	api.Handle("/lectures", jwtMW(http.HandlerFunc(d.Lecture.Create))).Methods(http.MethodPost)

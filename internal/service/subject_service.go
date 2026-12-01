@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -71,6 +73,24 @@ func (s *SubjectService) List(ctx context.Context, req subjdto.ListSubjectsReque
 		out = append(out, mapSubject(x))
 	}
 	return out, nil
+}
+
+func (s *SubjectService) Update(ctx context.Context, id int64, req subjdto.UpdateSubjectRequest) (subjdto.SubjectResponse, error) {
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		return subjdto.SubjectResponse{}, fmt.Errorf("%w: введите название предмета", domain.ErrInvalidInput)
+	}
+	if utf8.RuneCountInString(name) > 125 {
+		return subjdto.SubjectResponse{}, fmt.Errorf("%w: название предмета должно содержать не больше 125 символов", domain.ErrInvalidInput)
+	}
+	if strings.ContainsRune(name, 0) {
+		return subjdto.SubjectResponse{}, fmt.Errorf("%w: название предмета содержит недопустимый символ", domain.ErrInvalidInput)
+	}
+	subj, err := s.repo.Update(ctx, id, name)
+	if err != nil {
+		return subjdto.SubjectResponse{}, err
+	}
+	return mapSubject(subj), nil
 }
 
 func (s *SubjectService) Delete(ctx context.Context, id int64) error {
