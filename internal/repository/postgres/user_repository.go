@@ -316,6 +316,21 @@ func (u *userRepository) SetPassword(ctx context.Context, isu, password string) 
 	return nil
 }
 
+func (u *userRepository) UpdatePassword(ctx context.Context, isu, oldHash, newHash string) error {
+	tag, err := u.db.Exec(ctx, `
+		UPDATE cores.users_passwords
+		SET password = $3
+		WHERE isu = $1 AND password = $2
+	`, isu, oldHash, newHash)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrPasswordChanged
+	}
+	return nil
+}
+
 func (u *userRepository) AddRole(ctx context.Context, isu, role string) error {
 	isu = strings.TrimSpace(isu)
 	role = strings.ToLower(strings.TrimSpace(role))

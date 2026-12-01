@@ -129,7 +129,10 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 // @Param        request body auth.ChangePasswordRequest true "Текущий и новый пароль"
 // @Success      200 {object} map[string]bool
 // @Failure      400 {object} response.ErrorResponse "Некорректные данные"
-// @Failure      401 {object} response.ErrorResponse "Не авторизован или неверный текущий пароль"
+// @Failure      401 {object} response.ErrorResponse "Не авторизован"
+// @Failure      404 {object} response.ErrorResponse "Пароль пользователя не найден"
+// @Failure      409 {object} response.ErrorResponse "Пароль изменился во время запроса"
+// @Failure      422 {object} response.ErrorResponse "Неверный текущий пароль"
 // @Failure      500 {object} response.ErrorResponse "Внутренняя ошибка"
 // @Router       /api/auth/change-password [post]
 func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
@@ -146,11 +149,18 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.authService.ChangePassword(r.Context(), isu, req.OldPassword, req.NewPassword); err != nil {
-		if errors.Is(err, domain.ErrWrongPassword) {
-			response.WriteError(w, http.StatusUnauthorized, "неверный текущий пароль")
-			return
+		switch {
+		case errors.Is(err, domain.ErrInvalidInput):
+			httputil.WriteServiceError(w, err)
+		case errors.Is(err, domain.ErrWrongPassword):
+			response.WriteError(w, http.StatusUnprocessableEntity, "Неверный текущий пароль.")
+		case errors.Is(err, domain.ErrPasswordChanged):
+			response.WriteError(w, http.StatusConflict, "Пароль уже изменился. Введите актуальный пароль.")
+		case errors.Is(err, domain.ErrUserNotFound):
+			response.WriteError(w, http.StatusNotFound, "Пароль пользователя не найден.")
+		default:
+			response.WriteError(w, http.StatusInternalServerError, "Не удалось изменить пароль.")
 		}
-		httputil.WriteServiceError(w, err)
 		return
 	}
 

@@ -9,9 +9,11 @@ import (
 	http "monitoring_backend/internal/http/handlers/auth"
 	"monitoring_backend/internal/service/common"
 	"strings"
+	"unicode/utf8"
 
 	"slices"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -26,6 +28,7 @@ type userRepository interface {
 	GetUserPassword(ctx context.Context, isu string) (string, error)
 	Create(ctx context.Context, user *domain.User) error
 	SetPassword(ctx context.Context, isu, password string) error
+	UpdatePassword(ctx context.Context, isu, oldHash, newHash string) error
 	AddRole(ctx context.Context, isu, role string) error
 	HasFaceImages(ctx context.Context, isu string) (bool, error)
 }
@@ -131,7 +134,10 @@ func (s *AuthService) ChangePassword(ctx context.Context, isu, oldPassword, newP
 	if isu == "" {
 		return fmt.Errorf("%w: не авторизован", domain.ErrInvalidInput)
 	}
-	if len(newPassword) < minPasswordLength {
+	if oldPassword == "" {
+		return fmt.Errorf("%w: укажите текущий пароль", domain.ErrInvalidInput)
+	}
+	if utf8.RuneCountInString(newPassword) < minPasswordLength {
 		return fmt.Errorf("%w: пароль должен быть не менее 6 символов", domain.ErrInvalidInput)
 	}
 	if len(newPassword) > maxPasswordLength {
@@ -139,11 +145,18 @@ func (s *AuthService) ChangePassword(ctx context.Context, isu, oldPassword, newP
 	}
 
 	currentHash, err := s.repo.GetUserPassword(ctx, isu)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.ErrUserNotFound
+	}
 	if err != nil {
 		return err
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(currentHash), []byte(oldPassword)); err != nil {
+	err = bcrypt.CompareHashAndPassword([]byte(currentHash), []byte(oldPassword))
+	if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
 		return domain.ErrWrongPassword
+	}
+	if err != nil {
+		return err
 	}
 
 	newHash, err := common.HashPassword(newPassword)
@@ -151,7 +164,7 @@ func (s *AuthService) ChangePassword(ctx context.Context, isu, oldPassword, newP
 		return err
 	}
 
-	return s.repo.SetPassword(ctx, isu, newHash)
+	return s.repo.UpdatePassword(ctx, isu, currentHash, newHash)
 }
 
 func (s *AuthService) GetMe(ctx context.Context, isu string) (*http.MeResponse, error) {
