@@ -67,7 +67,7 @@ func New(cfg *config.Config, db *pgxpool.Pool, jwtManager *jwt.JWTManager) *App 
 	groupServ := service.NewGroupService(groupRepo)
 	sgServ := service.NewStudentGroupService(sgRepo)
 	subjServ := service.NewSubjectService(db, subjRepo)
-	lecServ := service.NewLectureService(db)
+	lecServ := service.NewLectureService(lecRepo)
 	pracServ := service.NewPracticeService(db, pracRepo, pracGroupRepo)
 	datasetServ := services.NewDatasetService(datasetRepo)
 	authServ := service.NewAuthService(userRepo, jwtManager, sgRepo, consentRepo)

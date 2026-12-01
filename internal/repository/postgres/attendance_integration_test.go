@@ -44,7 +44,7 @@ func TestAttendanceThroughRabbitMQ(t *testing.T) {
 		INSERT INTO universities_data.groups VALUES ('AT01', 9000);
 		INSERT INTO universities_data.students_groups VALUES ('attendance-student', 'AT01'), ('attendance-other', 'AT01');
 		INSERT INTO universities_data.subjects VALUES (9000, 'Attendance Test');
-		INSERT INTO universities_data.lectures VALUES
+		INSERT INTO universities_data.lectures (id, date, subject_id, teacher_id) VALUES
 			(9000, now() - interval '1 hour', 9000, 'attendance-teacher'),
 			(9001, now() - interval '1 day', 9000, 'attendance-teacher');
 		INSERT INTO universities_data.lectures_groups (lecture_id, group_id) VALUES (9000, 'AT01'), (9001, 'AT01');

@@ -69,25 +69,33 @@ definitions:
     type: object
   lecture.CreateLectureRequest:
     properties:
+      camera:
+        type: string
       date:
         type: string
+      duration_minutes:
+        type: integer
+      expected_revision:
+        description: Revision from the last read, used on update.
+        type: integer
       group_ids:
         items:
           type: string
         minItems: 1
         type: array
+      room:
+        type: string
       subject_id:
         type: integer
-      teacher_id:
-        type: string
     required:
     - date
     - group_ids
     - subject_id
-    - teacher_id
     type: object
   lecture.LectureListItemResponse:
     properties:
+      camera:
+        type: string
       date:
         type: string
       department_codes:
@@ -98,12 +106,20 @@ definitions:
         items:
           type: integer
         type: array
+      duration_minutes:
+        type: integer
       group_ids:
         items:
           type: string
         type: array
+      has_attendance:
+        type: boolean
       id:
         type: integer
+      revision:
+        type: integer
+      room:
+        type: string
       status:
         type: string
       subject_id:
@@ -115,6 +131,8 @@ definitions:
     type: object
   lecture.LectureResponse:
     properties:
+      camera:
+        type: string
       date:
         type: string
       department_codes:
@@ -125,12 +143,20 @@ definitions:
         items:
           type: integer
         type: array
+      duration_minutes:
+        type: integer
       group_ids:
         items:
           type: string
         type: array
+      has_attendance:
+        type: boolean
       id:
         type: integer
+      revision:
+        type: integer
+      room:
+        type: string
       status:
         type: string
       subject_id:
@@ -871,6 +897,11 @@ paths:
       consumes:
       - application/json
       parameters:
+      - description: Bearer token
+        in: header
+        name: Authorization
+        required: true
+        type: string
       - description: Lecture payload
         in: body
         name: request
@@ -888,6 +919,14 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
         "409":
           description: Conflict
           schema:
@@ -900,85 +939,123 @@ paths:
       tags:
       - lectures
   /api/lectures/{id}:
-    get:
+    delete:
       parameters:
-        - description: Lecture ID
-          in: path
-          name: id
-          required: true
-          type: integer
-      produces:
-        - application/json
+      - description: Lecture ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: Bearer token
+        in: header
+        name: Authorization
+        required: true
+        type: string
       responses:
-        '200':
-          description: OK
-          schema:
-            $ref: '#/definitions/lecture.LectureResponse'
-        '400':
+        "204":
+          description: No Content
+        "400":
           description: Bad Request
           schema:
             $ref: '#/definitions/response.ErrorResponse'
-        '404':
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "404":
           description: Not Found
           schema:
             $ref: '#/definitions/response.ErrorResponse'
-        '500':
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+      summary: Delete an owned lecture without attendance marks
+      tags:
+      - lectures
+    get:
+      parameters:
+      - description: Lecture ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/lecture.LectureResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "500":
           description: Internal Server Error
           schema:
             $ref: '#/definitions/response.ErrorResponse'
       summary: Get lecture by ID
       tags:
-        - lectures
+      - lectures
     put:
       consumes:
-        - application/json
+      - application/json
       parameters:
-        - description: Lecture ID
-          in: path
-          name: id
-          required: true
-          type: integer
-        - description: Bearer token
-          in: header
-          name: Authorization
-          required: true
-          type: string
-        - description: Lecture details (teacher_id comes from the token)
-          in: body
-          name: request
-          required: true
-          schema:
-            $ref: '#/definitions/lecture.CreateLectureRequest'
+      - description: Lecture ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: Bearer token
+        in: header
+        name: Authorization
+        required: true
+        type: string
+      - description: Lecture details
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/lecture.CreateLectureRequest'
       produces:
-        - application/json
+      - application/json
       responses:
-        '200':
+        "200":
           description: OK
           schema:
             $ref: '#/definitions/lecture.LectureResponse'
-        '400':
+        "400":
           description: Bad Request
           schema:
             $ref: '#/definitions/response.ErrorResponse'
-        '401':
+        "401":
           description: Unauthorized
           schema:
             $ref: '#/definitions/response.ErrorResponse'
-        '403':
+        "403":
           description: Forbidden
           schema:
             $ref: '#/definitions/response.ErrorResponse'
-        '404':
+        "404":
           description: Not Found
           schema:
             $ref: '#/definitions/response.ErrorResponse'
-        '409':
+        "409":
           description: Conflict
           schema:
             $ref: '#/definitions/response.ErrorResponse'
       summary: Update a lecture owned by the authenticated teacher
       tags:
-        - lectures
+      - lectures
   /api/practices:
     post:
       consumes:
