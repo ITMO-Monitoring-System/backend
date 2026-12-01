@@ -75,6 +75,41 @@ func (r *groupRepository) Create(ctx context.Context, g domain.Group) (domain.Gr
 	return group, err
 }
 
+func (r *groupRepository) CreateMany(ctx context.Context, departmentID int64, codes []string) ([]domain.Group, error) {
+	var created []domain.Group
+	err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		// Keep the selected department in place until the inserts commit.
+		err := tx.QueryRow(ctx, `
+			SELECT id FROM universities_data.departments WHERE id = $1 FOR KEY SHARE
+		`, departmentID).Scan(&departmentID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.ErrorDepartmentNotFound
+		}
+		if err != nil {
+			return err
+		}
+
+		// Insert in code order so overlapping batches acquire locks consistently.
+		rows, err := tx.Query(ctx, `
+			INSERT INTO universities_data.groups (code, department_id)
+			SELECT code, $1 FROM unnest($2::text[]) AS requested(code)
+			ORDER BY code
+			ON CONFLICT (code) DO NOTHING
+			RETURNING code, department_id
+		`, departmentID, codes)
+		if err != nil {
+			return err
+		}
+		created, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.Group, error) {
+			var group domain.Group
+			err := row.Scan(&group.Code, &group.DepartmentID)
+			return group, err
+		})
+		return err
+	})
+	return created, err
+}
+
 func (r *groupRepository) Delete(ctx context.Context, code string) error {
 	_, err := r.db.Exec(ctx, `DELETE FROM universities_data.groups WHERE code = $1`, code)
 	return err
