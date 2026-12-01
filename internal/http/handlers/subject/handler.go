@@ -3,10 +3,12 @@ package subject
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/gorilla/mux"
 
+	"monitoring_backend/internal/domain"
 	httputil "monitoring_backend/internal/http/handlers"
 	"monitoring_backend/internal/http/middleware"
 	"monitoring_backend/internal/http/response"
@@ -147,6 +149,7 @@ func (h *SubjectHandler) List(w http.ResponseWriter, r *http.Request) {
 
 // UpdateSubject godoc
 // @Summary      Редактировать предмет
+// @Description  Обновляет название предмета. Длина названия после обрезки пробелов по краям — от 1 до 125 символов.
 // @Tags         subjects
 // @Accept       json
 // @Produce      json
@@ -155,8 +158,10 @@ func (h *SubjectHandler) List(w http.ResponseWriter, r *http.Request) {
 // @Param        request  body      subject.UpdateSubjectRequest true  "Новое название предмета"
 // @Success      200  {object}  subject.SubjectResponse
 // @Failure      400  {object}  response.ErrorResponse
+// @Failure      401  {object}  response.ErrorResponse
 // @Failure      403  {object}  response.ErrorResponse
 // @Failure      404  {object}  response.ErrorResponse
+// @Failure      409  {object}  response.ErrorResponse
 // @Failure      500  {object}  response.ErrorResponse
 // @Router       /api/subjects/{id} [put]
 func (h *SubjectHandler) Update(w http.ResponseWriter, r *http.Request) {
@@ -177,12 +182,11 @@ func (h *SubjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 		response.WriteError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	if req.Name == "" {
-		response.WriteError(w, http.StatusBadRequest, "name is required")
+	resp, err := h.service.Update(r.Context(), id, req)
+	if errors.Is(err, domain.ErrSubjectNotFound) {
+		response.WriteError(w, http.StatusNotFound, "Предмет не найден.")
 		return
 	}
-
-	resp, err := h.service.Update(r.Context(), id, req)
 	if err != nil {
 		httputil.WriteServiceError(w, err)
 		return
