@@ -76,9 +76,9 @@ func New(d Dependencies) *mux.Router {
 
 	// lectures (protected)
 	lectureGroup := api.PathPrefix("/lecture").Subrouter()
-	lectureGroup.Use(jwtMW)
-	lectureGroup.HandleFunc("/start", d.LectureManager.StartLecture).Methods(http.MethodPost)
-	lectureGroup.HandleFunc("/stop", d.LectureManager.StopLecture).Methods(http.MethodPost)
+	lectureGroup.Use(jwtMW, middleware.RequireRole("teacher"))
+	lectureGroup.HandleFunc("/start", d.LectureManager.StartOwnedLecture).Methods(http.MethodPost)
+	lectureGroup.HandleFunc("/stop", d.LectureManager.StopOwnedLecture).Methods(http.MethodPost)
 
 	api.HandleFunc("/departments", d.Department.List).Methods("GET")
 	api.Handle("/departments", adminOnly(d.Department.Create)).Methods("POST")

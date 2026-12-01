@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"monitoring_backend/internal/domain"
+	"monitoring_backend/internal/http/middleware"
 	"monitoring_backend/internal/http/response"
 	"monitoring_backend/internal/rabbit"
 	"monitoring_backend/internal/ws"
@@ -54,24 +55,24 @@ func NewManager(hub *ws.Hub, amqpURL string, lectures lectureLookup) *Manager {
 	}
 }
 
-// CheckLecture is the internal preflight used before tracking opens an archive or queue.
+// CheckLecture reports whether a lecture exists for internal services.
 func (m *Manager) CheckLecture(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(mux.Vars(r)["id"], 10, 64)
 	if err != nil {
 		response.WriteError(w, http.StatusBadRequest, "invalid_lecture_id")
 		return
 	}
-	if m.validateLecture(w, r, id) {
+	if m.validateLecture(w, r, id, false) {
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
-func (m *Manager) validateLecture(w http.ResponseWriter, r *http.Request, id int64) bool {
+func (m *Manager) validateLecture(w http.ResponseWriter, r *http.Request, id int64, requireOwner bool) bool {
 	if id <= 0 {
 		response.WriteError(w, http.StatusBadRequest, "invalid_lecture_id")
 		return false
 	}
-	_, err := m.lectures.GetByID(r.Context(), id)
+	lecture, err := m.lectures.GetByID(r.Context(), id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		response.WriteError(w, http.StatusNotFound, "lecture_not_found")
 		return false
@@ -81,23 +82,40 @@ func (m *Manager) validateLecture(w http.ResponseWriter, r *http.Request, id int
 		response.WriteError(w, http.StatusServiceUnavailable, "lecture_validation_unavailable")
 		return false
 	}
+	if requireOwner {
+		teacherID, _ := middleware.UserID(r.Context())
+		if teacherID == "" || lecture.TeacherID != teacherID {
+			response.WriteError(w, http.StatusForbidden, "lecture owner only")
+			return false
+		}
+	}
 	return true
 }
 
-// StartLecture godoc
+// StartLecture handles the internal callback from face recognition.
+func (m *Manager) StartLecture(w http.ResponseWriter, r *http.Request) {
+	m.startLecture(w, r, false)
+}
+
+// StartOwnedLecture godoc
 // @Summary Start lecture processing
-// @Description Запускает обработку очереди RabbitMQ для лекции
+// @Description Запускает обработку очереди RabbitMQ для собственной лекции преподавателя.
 // @Tags lecture
 // @Accept json
 // @Produce json
 // @Param request body StartLectureRequest true "Lecture and RabbitMQ queue"
-// @Success 202 {string} string "Consumer started"
-// @Success 200 {string} string "Consumer already running"
-// @Failure 400 {string} string "Invalid request body"
+// @Success 200 {string} string "Consumer started or already running"
+// @Failure 400 {object} response.ErrorResponse "Invalid request"
+// @Failure 401 {string} string "Authorization required"
+// @Failure 403 {object} response.ErrorResponse "Lecture owner only"
 // @Failure 404 {object} response.ErrorResponse "Lecture not found"
+// @Security BearerAuth
 // @Router /api/lecture/start [post]
-func (m *Manager) StartLecture(w http.ResponseWriter, r *http.Request) {
+func (m *Manager) StartOwnedLecture(w http.ResponseWriter, r *http.Request) {
+	m.startLecture(w, r, true)
+}
 
+func (m *Manager) startLecture(w http.ResponseWriter, r *http.Request, requireOwner bool) {
 	var req StartLectureRequest
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -108,7 +126,7 @@ func (m *Manager) StartLecture(w http.ResponseWriter, r *http.Request) {
 		response.WriteError(w, http.StatusBadRequest, "Invalid queue name")
 		return
 	}
-	if !m.validateLecture(w, r, req.LectureID) {
+	if !m.validateLecture(w, r, req.LectureID, requireOwner) {
 		return
 	}
 	if strings.TrimSpace(m.amqpURL) == "" {
@@ -150,22 +168,37 @@ func (m *Manager) StartLecture(w http.ResponseWriter, r *http.Request) {
 	response.WriteJSON(w, http.StatusOK, "Consumer started")
 }
 
-// StopLecture godoc
+// StopLecture handles the internal callback from face recognition.
+func (m *Manager) StopLecture(w http.ResponseWriter, r *http.Request) {
+	m.stopLecture(w, r, false)
+}
+
+// StopOwnedLecture godoc
 // @Summary Stop lecture processing
-// @Description Stops RabbitMQ consumer and WebSocket broadcasting for the specified lecture.
+// @Description Stops RabbitMQ processing for the authenticated teacher's own lecture.
 // @Tags lecture
 // @Accept json
 // @Produce json
 // @Param request body StopLectureRequest true "Lecture identifier"
 // @Success 200 {string} string "ok"
-// @Failure 400 {object} map[string]string "Invalid request payload"
-// @Failure 404 {object} map[string]string "Lecture not found"
+// @Failure 400 {object} response.ErrorResponse "Invalid request"
+// @Failure 401 {string} string "Authorization required"
+// @Failure 403 {object} response.ErrorResponse "Lecture owner only"
+// @Failure 404 {object} response.ErrorResponse "Lecture not found"
+// @Security BearerAuth
 // @Router /api/lecture/stop [post]
-func (m *Manager) StopLecture(w http.ResponseWriter, r *http.Request) {
+func (m *Manager) StopOwnedLecture(w http.ResponseWriter, r *http.Request) {
+	m.stopLecture(w, r, true)
+}
+
+func (m *Manager) stopLecture(w http.ResponseWriter, r *http.Request, requireOwner bool) {
 	var req StopLectureRequest
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		response.WriteError(w, http.StatusBadRequest, "Invalid request payload")
+		return
+	}
+	if requireOwner && !m.validateLecture(w, r, req.LectureID, true) {
 		return
 	}
 

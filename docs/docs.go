@@ -859,7 +859,12 @@ const docTemplate = `{
         },
         "/api/lecture/start": {
             "post": {
-                "description": "Запускает обработку очереди RabbitMQ для лекции",
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Запускает обработку очереди RabbitMQ для собственной лекции преподавателя.",
                 "consumes": [
                     "application/json"
                 ],
@@ -883,21 +888,33 @@ const docTemplate = `{
                 ],
                 "responses": {
                     "200": {
-                        "description": "Consumer already running",
-                        "schema": {
-                            "type": "string"
-                        }
-                    },
-                    "202": {
-                        "description": "Consumer started",
+                        "description": "Consumer started or already running",
                         "schema": {
                             "type": "string"
                         }
                     },
                     "400": {
-                        "description": "Invalid request body",
+                        "description": "Invalid request",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Authorization required",
                         "schema": {
                             "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "Lecture owner only",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Lecture not found",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
                         }
                     }
                 }
@@ -905,7 +922,12 @@ const docTemplate = `{
         },
         "/api/lecture/stop": {
             "post": {
-                "description": "Stops RabbitMQ consumer and WebSocket broadcasting for the specified lecture.",
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Stops RabbitMQ processing for the authenticated teacher's own lecture.",
                 "consumes": [
                     "application/json"
                 ],
@@ -935,21 +957,27 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Invalid request payload",
+                        "description": "Invalid request",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Authorization required",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    "403": {
+                        "description": "Lecture owner only",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
                         }
                     },
                     "404": {
                         "description": "Lecture not found",
                         "schema": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            }
+                            "$ref": "#/definitions/response.ErrorResponse"
                         }
                     }
                 }

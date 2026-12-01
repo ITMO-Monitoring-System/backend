@@ -154,13 +154,24 @@ func TestLectureScheduleAPI(t *testing.T) {
 		t.Fatalf("stale edit changed the lecture: %+v", stored)
 	}
 
+	const controlPath = "/api/lecture"
+	ownRun := fmt.Sprintf(`{"lecture_id":%d,"queue":"t2-results","run_id":"t2-run"}`, first.ID)
+	// The catalog test has no broker configured. The owner reaches the start handler after authorization.
+	check(send(http.MethodPost, controlPath+"/start", owner, ownRun), http.StatusInternalServerError, "amqp_url")
 	if _, err := db.Exec(ctx, `INSERT INTO universities_data.lecture_runs (lecture_id, run_id) VALUES ($1, 't2-run')`, first.ID); err != nil {
 		t.Fatal(err)
 	}
+	for _, action := range []string{"/start", "/stop"} {
+		check(send(http.MethodPost, controlPath+action, "", ownRun), http.StatusUnauthorized, "")
+		check(send(http.MethodPost, controlPath+action, student, ownRun), http.StatusForbidden, "teacher only")
+		check(send(http.MethodPost, controlPath+action, other, ownRun), http.StatusForbidden, "lecture owner only")
+	}
 	check(send(http.MethodPut, path, owner, update), http.StatusConflict, "остановите")
 	check(send(http.MethodDelete, path, owner, ""), http.StatusConflict, "остановите")
-	if _, err := db.Exec(ctx, `UPDATE universities_data.lecture_runs SET finished = true WHERE lecture_id = $1`, first.ID); err != nil {
-		t.Fatal(err)
+	check(send(http.MethodPost, controlPath+"/stop", owner, ownRun), http.StatusOK, "ok")
+	check(send(http.MethodPost, "/api/service/lecture/stop", "", ownRun), http.StatusOK, "ok")
+	if status := item(send(http.MethodGet, path, "", "")).Status; status != "completed" {
+		t.Fatalf("want completed after stopping own lecture, got %q", status)
 	}
 	if _, err := db.Exec(ctx, `INSERT INTO visits.lectures_visiting (lecture_id, user_id, date) VALUES ($1,'t2-other',now())`, first.ID); err != nil {
 		t.Fatal(err)

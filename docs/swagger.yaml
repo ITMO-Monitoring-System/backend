@@ -1066,7 +1066,7 @@ paths:
     post:
       consumes:
       - application/json
-      description: Запускает обработку очереди RabbitMQ для лекции
+      description: Запускает обработку очереди RabbitMQ для собственной лекции преподавателя.
       parameters:
       - description: Lecture and RabbitMQ queue
         in: body
@@ -1078,17 +1078,27 @@ paths:
       - application/json
       responses:
         "200":
-          description: Consumer already running
-          schema:
-            type: string
-        "202":
-          description: Consumer started
+          description: Consumer started or already running
           schema:
             type: string
         "400":
-          description: Invalid request body
+          description: Invalid request
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Authorization required
           schema:
             type: string
+        "403":
+          description: Lecture owner only
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "404":
+          description: Lecture not found
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+      security:
+      - BearerAuth: []
       summary: Start lecture processing
       tags:
       - lecture
@@ -1096,8 +1106,7 @@ paths:
     post:
       consumes:
       - application/json
-      description: Stops RabbitMQ consumer and WebSocket broadcasting for the specified
-        lecture.
+      description: Stops RabbitMQ processing for the authenticated teacher's own lecture.
       parameters:
       - description: Lecture identifier
         in: body
@@ -1113,17 +1122,23 @@ paths:
           schema:
             type: string
         "400":
-          description: Invalid request payload
+          description: Invalid request
           schema:
-            additionalProperties:
-              type: string
-            type: object
+            $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Authorization required
+          schema:
+            type: string
+        "403":
+          description: Lecture owner only
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
         "404":
           description: Lecture not found
           schema:
-            additionalProperties:
-              type: string
-            type: object
+            $ref: '#/definitions/response.ErrorResponse'
+      security:
+      - BearerAuth: []
       summary: Stop lecture processing
       tags:
       - lecture
