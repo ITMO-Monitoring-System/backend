@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"monitoring_backend/internal/domain"
@@ -9,6 +10,7 @@ import (
 	"monitoring_backend/internal/service/common"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	http "monitoring_backend/internal/http/handlers/user"
 )
@@ -115,22 +117,33 @@ func (s *userService) GetUserRoles(ctx context.Context, isu string) ([]string, e
 	return roles, nil
 }
 
-func (s *userService) AddUserRole(ctx context.Context, request http.AddUserRoleRequest) error {
-	isu := strings.TrimSpace(request.ISU)
-	role := strings.TrimSpace(request.Role)
-
+func (s *userService) AddUserRoles(ctx context.Context, isu string, roles []string) ([]string, error) {
+	isu = strings.TrimSpace(isu)
 	if isu == "" {
-		return fmt.Errorf("%w: ИСУ обязателен", domain.ErrInvalidInput)
-	}
-	if role != "admin" && role != "teacher" && role != "student" {
-		return fmt.Errorf("%w: Неизвестная роль", domain.ErrInvalidInput)
+		return nil, fmt.Errorf("%w: ИСУ обязателен", domain.ErrInvalidInput)
 	}
 
-	if err := s.userRepo.AddRole(ctx, isu, role); err != nil {
-		return err
+	normalized := make([]string, 0, len(roles))
+	seen := map[string]bool{}
+	for _, role := range roles {
+		role = strings.ToLower(strings.TrimSpace(role))
+		if role != "admin" && role != "teacher" && role != "student" {
+			return nil, fmt.Errorf("%w: Неизвестная роль %q", domain.ErrInvalidInput, role)
+		}
+		if !seen[role] {
+			normalized = append(normalized, role)
+			seen[role] = true
+		}
+	}
+	if len(normalized) == 0 {
+		return nil, fmt.Errorf("%w: нужна хотя бы одна роль", domain.ErrInvalidInput)
 	}
 
-	return nil
+	if err := s.userRepo.AddRoles(ctx, isu, normalized); err != nil {
+		return nil, err
+	}
+
+	return normalized, nil
 }
 
 func (s *userService) ListUsers(ctx context.Context, limit, offset int, role string) ([]http.UserResponse, error) {
@@ -171,6 +184,54 @@ func (s *userService) GetUserFace(ctx context.Context, isu string, slot domain.F
 		return nil, time.Time{}, fmt.Errorf("isu is empty")
 	}
 	return s.userRepo.GetFaceImage(ctx, isu, slot)
+}
+
+func (s *userService) UpdateProfile(ctx context.Context, isu string, request http.UpdateProfileRequest) (http.ProfileResponse, error) {
+	isu = strings.TrimSpace(isu)
+	firstName := strings.TrimSpace(request.FirstName)
+	lastName := strings.TrimSpace(request.LastName)
+	if isu == "" {
+		return http.ProfileResponse{}, fmt.Errorf("%w: не авторизован", domain.ErrInvalidInput)
+	}
+	if firstName == "" || lastName == "" {
+		return http.ProfileResponse{}, fmt.Errorf("%w: имя и фамилия обязательны", domain.ErrInvalidInput)
+	}
+	if utf8.RuneCountInString(firstName) > 125 || utf8.RuneCountInString(lastName) > 125 {
+		return http.ProfileResponse{}, fmt.Errorf("%w: слишком длинное имя или фамилия", domain.ErrInvalidInput)
+	}
+
+	var patronymic *string
+	replacePatronymic := request.Patronymic != nil
+	if replacePatronymic {
+		if err := json.Unmarshal(request.Patronymic, &patronymic); err != nil {
+			return http.ProfileResponse{}, fmt.Errorf("%w: отчество должно быть строкой или null", domain.ErrInvalidInput)
+		}
+	}
+	if patronymic != nil {
+		value := strings.TrimSpace(*patronymic)
+		if utf8.RuneCountInString(value) > 125 {
+			return http.ProfileResponse{}, fmt.Errorf("%w: слишком длинное отчество", domain.ErrInvalidInput)
+		}
+		if value == "" {
+			patronymic = nil
+		} else {
+			patronymic = &value
+		}
+	}
+	if strings.ContainsRune(firstName, 0) || strings.ContainsRune(lastName, 0) ||
+		(patronymic != nil && strings.ContainsRune(*patronymic, 0)) {
+		return http.ProfileResponse{}, fmt.Errorf("%w: недопустимый символ в ФИО", domain.ErrInvalidInput)
+	}
+
+	user := domain.User{ISU: isu, FirstName: firstName, LastName: lastName, Patronymic: patronymic}
+	updated, err := s.userRepo.UpdateProfile(ctx, user, replacePatronymic)
+	if err != nil {
+		return http.ProfileResponse{}, err
+	}
+
+	return http.ProfileResponse{
+		ISU: updated.ISU, FirstName: updated.FirstName, LastName: updated.LastName, Patronymic: updated.Patronymic,
+	}, nil
 }
 
 func (s *userService) GetUserFacesMeta(ctx context.Context, isu string) (http.FacesMetaResponse, error) {

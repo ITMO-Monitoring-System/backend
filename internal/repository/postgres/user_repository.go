@@ -201,9 +201,20 @@ func (u *userRepository) GetUserPassword(ctx context.Context, isu string) (strin
 	return password, nil
 }
 
-func (u *userRepository) Update(ctx context.Context, user domain.User) error {
-	//TODO implement me
-	panic("implement me")
+func (u *userRepository) UpdateProfile(ctx context.Context, user domain.User, replacePatronymic bool) (domain.User, error) {
+	err := u.db.QueryRow(ctx, `
+		UPDATE cores.users
+		SET first_name = $2,
+		    last_name = $3,
+		    patronymic = CASE WHEN $5 THEN $4 ELSE patronymic END
+		WHERE isu = $1
+		RETURNING first_name, last_name, patronymic
+	`, user.ISU, user.FirstName, user.LastName, user.Patronymic, replacePatronymic).
+		Scan(&user.FirstName, &user.LastName, &user.Patronymic)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.User{}, domain.ErrUserNotFound
+	}
+	return user, err
 }
 
 func (u *userRepository) Delete(ctx context.Context, isu string) error {
@@ -316,27 +327,41 @@ func (u *userRepository) SetPassword(ctx context.Context, isu, password string) 
 	return nil
 }
 
-func (u *userRepository) AddRole(ctx context.Context, isu, role string) error {
-	isu = strings.TrimSpace(isu)
-	role = strings.ToLower(strings.TrimSpace(role))
+func (u *userRepository) UpdatePassword(ctx context.Context, isu, oldHash, newHash string) error {
+	tag, err := u.db.Exec(ctx, `
+		UPDATE cores.users_passwords
+		SET password = $3
+		WHERE isu = $1 AND password = $2
+	`, isu, oldHash, newHash)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrPasswordChanged
+	}
+	return nil
+}
 
+func (u *userRepository) AddRole(ctx context.Context, isu, role string) error {
+	return u.AddRoles(ctx, isu, []string{strings.ToLower(strings.TrimSpace(role))})
+}
+
+// AddRoles inserts the whole batch atomically. A stable insert order keeps
+// concurrent requests from acquiring the role keys in opposite order.
+func (u *userRepository) AddRoles(ctx context.Context, isu string, roles []string) error {
 	_, err := u.db.Exec(ctx, `
 		INSERT INTO cores.users_roles (isu, role)
-		VALUES ($1, $2);
-	`, isu, role)
-
-	if err == nil {
-		return nil
-	}
+		SELECT $1, requested.role
+		FROM unnest($2::text[]) AS requested(role)
+		ORDER BY requested.role
+	`, strings.TrimSpace(isu), roles)
 
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
-		// Preserve domain errors so the HTTP layer can distinguish a conflict from a failure.
-		if pgErr.Code == "23505" {
+		switch pgErr.Code {
+		case "23505":
 			return domain.ErrRoleAlreadyAssigned
-		}
-		// foreign key violation (isu не существует в cores.users)
-		if pgErr.Code == "23503" {
+		case "23503":
 			return domain.ErrUserNotFound
 		}
 	}

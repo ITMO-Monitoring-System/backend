@@ -1,5 +1,7 @@
 package user
 
+import "encoding/json"
+
 type AddUserRequest struct {
 	ISU          string   `json:"isu" validate:"required"`
 	Name         string   `json:"name" validate:"required"`
@@ -19,8 +21,14 @@ type AddUserFacesRequest struct {
 }
 
 type AddUserRoleRequest struct {
-	ISU  string `json:"isu"`
-	Role string `json:"role"`
+	ISU   string   `json:"isu"`
+	Role  string   `json:"role,omitempty"`
+	Roles []string `json:"roles,omitempty"`
+}
+
+type AddUserRolesResponse struct {
+	ISU   string   `json:"isu"`
+	Roles []string `json:"roles"`
 }
 
 type GetUserRolesResponse struct {
@@ -49,4 +57,17 @@ type FacesMetaResponse struct {
 	HasFaces  bool     `json:"has_faces"`
 	UpdatedAt *string  `json:"updated_at,omitempty"`
 	Slots     []string `json:"slots,omitempty"`
+}
+
+type UpdateProfileRequest struct {
+	FirstName  string          `json:"first_name"`
+	LastName   string          `json:"last_name"`
+	Patronymic json.RawMessage `json:"patronymic,omitempty" swaggertype:"string" extensions:"x-nullable"`
+}
+
+type ProfileResponse struct {
+	ISU        string  `json:"isu"`
+	FirstName  string  `json:"first_name"`
+	LastName   string  `json:"last_name"`
+	Patronymic *string `json:"patronymic,omitempty"`
 }

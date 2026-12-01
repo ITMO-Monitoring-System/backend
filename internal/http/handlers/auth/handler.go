@@ -3,6 +3,8 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"monitoring_backend/internal/domain"
 	httputil "monitoring_backend/internal/http/handlers"
 	"monitoring_backend/internal/http/middleware"
 	"monitoring_backend/internal/http/response"
@@ -14,6 +16,7 @@ type authService interface {
 	Login(ctx context.Context, request LoginRequest) (*LoginResponse, error)
 	Register(ctx context.Context, request RegisterRequest, ip, userAgent string) error
 	GetMe(ctx context.Context, isu string) (*MeResponse, error)
+	ChangePassword(ctx context.Context, isu, oldPassword, newPassword string) error
 }
 
 type AuthHandler struct {
@@ -114,4 +117,52 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response.WriteJSON(w, http.StatusOK, me)
+}
+
+// ChangePassword godoc
+// @Summary      Смена пароля
+// @Description  Меняет пароль текущего пользователя. Требует текущий пароль для подтверждения.
+// @Tags         auth
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        request body auth.ChangePasswordRequest true "Текущий и новый пароль"
+// @Success      200 {object} map[string]bool
+// @Failure      400 {object} response.ErrorResponse "Некорректные данные"
+// @Failure      401 {object} response.ErrorResponse "Не авторизован"
+// @Failure      404 {object} response.ErrorResponse "Пароль пользователя не найден"
+// @Failure      409 {object} response.ErrorResponse "Пароль изменился во время запроса"
+// @Failure      422 {object} response.ErrorResponse "Неверный текущий пароль"
+// @Failure      500 {object} response.ErrorResponse "Внутренняя ошибка"
+// @Router       /api/auth/change-password [post]
+func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
+	isu, ok := middleware.UserID(r.Context())
+	if !ok || strings.TrimSpace(isu) == "" {
+		response.WriteError(w, http.StatusUnauthorized, "authorization required")
+		return
+	}
+
+	var req ChangePasswordRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		response.WriteError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	if err := h.authService.ChangePassword(r.Context(), isu, req.OldPassword, req.NewPassword); err != nil {
+		switch {
+		case errors.Is(err, domain.ErrInvalidInput):
+			httputil.WriteServiceError(w, err)
+		case errors.Is(err, domain.ErrWrongPassword):
+			response.WriteError(w, http.StatusUnprocessableEntity, "Неверный текущий пароль.")
+		case errors.Is(err, domain.ErrPasswordChanged):
+			response.WriteError(w, http.StatusConflict, "Пароль уже изменился. Введите актуальный пароль.")
+		case errors.Is(err, domain.ErrUserNotFound):
+			response.WriteError(w, http.StatusNotFound, "Пароль пользователя не найден.")
+		default:
+			response.WriteError(w, http.StatusInternalServerError, "Не удалось изменить пароль.")
+		}
+		return
+	}
+
+	response.WriteJSON(w, http.StatusOK, map[string]bool{"success": true})
 }

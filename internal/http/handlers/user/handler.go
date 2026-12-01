@@ -22,12 +22,13 @@ import (
 type UserService interface {
 	AddUser(ctx context.Context, request AddUserRequest) error
 	AddUserFaces(ctx context.Context, request AddUserFacesRequest) error
-	AddUserRole(ctx context.Context, request AddUserRoleRequest) error
+	AddUserRoles(ctx context.Context, isu string, roles []string) ([]string, error)
 	GetUserRoles(ctx context.Context, isu string) ([]string, error)
 	ListUsers(ctx context.Context, limit, offset int, role string) ([]UserResponse, error)
 	DeleteUser(ctx context.Context, isu string) error
 	GetUserFace(ctx context.Context, isu string, slot domain.FaceSlot) ([]byte, time.Time, error)
 	GetUserFacesMeta(ctx context.Context, isu string) (FacesMetaResponse, error)
+	UpdateProfile(ctx context.Context, isu string, request UpdateProfileRequest) (ProfileResponse, error)
 }
 
 type UserHandler struct {
@@ -189,15 +190,16 @@ func writeAddFacesError(w http.ResponseWriter, err error) {
 }
 
 // AddRole godoc
-// @Summary      Добавить роль пользователю
-// @Description  Назначает роль пользователю. Принимает ISU и role в JSON.
+// @Summary      Добавить одну или несколько ролей пользователю
+// @Description  Назначает все запрошенные роли атомарно. Принимает ISU и role и/или roles. Для запроса с одним полем role возвращает JSON-строку ok.
 // @Tags         users
 // @Accept       json
 // @Produce      json
 // @Param Authorization header string true "Bearer <JWT>"
-// @Param        request body AddUserRoleRequest true "ISU и роль для добавления"
-// @Success      201 {string} string "ok"
+// @Param        request body AddUserRoleRequest true "ISU и роль(и) для добавления"
+// @Success      201 {object} AddUserRolesResponse "Ответ на запрос с массивом roles"
 // @Failure      400 {object} response.ErrorResponse "Некорректный запрос"
+// @Failure      401 {object} response.ErrorResponse "Не авторизован"
 // @Failure      404 {object} response.ErrorResponse "Пользователь не найден"
 // @Failure      409 {object} response.ErrorResponse "Роль уже назначена"
 // @Failure      403 {object} response.ErrorResponse "Нет прав"
@@ -218,26 +220,42 @@ func (h *UserHandler) AddRole(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req.ISU = strings.TrimSpace(req.ISU)
-	req.Role = strings.TrimSpace(req.Role)
-
-	if req.ISU == "" || req.Role == "" {
-		response.WriteError(w, http.StatusBadRequest, "isu and role are required")
+	if req.ISU == "" {
+		response.WriteError(w, http.StatusBadRequest, "isu is required")
 		return
 	}
 
-	if err := h.userService.AddUserRole(r.Context(), req); err != nil {
+	roles := make([]string, 0, len(req.Roles)+1)
+	if strings.TrimSpace(req.Role) != "" {
+		roles = append(roles, req.Role)
+	}
+	roles = append(roles, req.Roles...)
+
+	if len(roles) == 0 {
+		response.WriteError(w, http.StatusBadRequest, "role or roles is required")
+		return
+	}
+
+	assigned, err := h.userService.AddUserRoles(r.Context(), req.ISU, roles)
+	if err != nil {
 		switch {
 		case errors.Is(err, domain.ErrRoleAlreadyAssigned):
 			response.WriteError(w, http.StatusConflict, "role already assigned")
 		case errors.Is(err, domain.ErrUserNotFound):
 			response.WriteError(w, http.StatusNotFound, "user not found")
+		case errors.Is(err, domain.ErrInvalidInput):
+			response.WriteError(w, http.StatusBadRequest, err.Error())
 		default:
 			httputil.WriteServiceError(w, err)
 		}
 		return
 	}
 
-	response.WriteJSON(w, http.StatusCreated, "ok")
+	if req.Roles == nil {
+		response.WriteJSON(w, http.StatusCreated, "ok")
+		return
+	}
+	response.WriteJSON(w, http.StatusCreated, AddUserRolesResponse{ISU: req.ISU, Roles: assigned})
 }
 
 // GetRoles godoc
@@ -261,7 +279,7 @@ func (h *UserHandler) GetRoles(w http.ResponseWriter, r *http.Request) {
 
 	roles, err := h.userService.GetUserRoles(r.Context(), isu)
 	if err != nil {
-		response.WriteError(w, http.StatusInternalServerError, err.Error())
+		httputil.WriteServiceError(w, err)
 		return
 	}
 
@@ -423,4 +441,40 @@ func (h *UserHandler) GetMyFace(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, max-age=0, must-revalidate")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
+}
+
+// UpdateMyProfile godoc
+// @Summary      Редактирование своего профиля
+// @Description  Обновляет ФИО текущего пользователя. Имя и фамилия обязательны. Если patronymic отсутствует, отчество сохраняется. null или пустая строка очищают отчество.
+// @Tags         users
+// @Accept       json
+// @Produce      json
+// @Security     BearerAuth
+// @Param        request body UpdateProfileRequest true "Новые ФИО"
+// @Success      200 {object} ProfileResponse
+// @Failure      400 {object} response.ErrorResponse "Некорректные данные"
+// @Failure      401 {object} response.ErrorResponse "Не авторизован"
+// @Failure      404 {object} response.ErrorResponse "Пользователь не найден"
+// @Failure      500 {object} response.ErrorResponse "Внутренняя ошибка"
+// @Router       /api/user/me [put]
+func (h *UserHandler) UpdateMyProfile(w http.ResponseWriter, r *http.Request) {
+	isu, ok := middleware.UserID(r.Context())
+	if !ok || strings.TrimSpace(isu) == "" {
+		response.WriteError(w, http.StatusUnauthorized, "authorization required")
+		return
+	}
+
+	var req UpdateProfileRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		response.WriteError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	resp, err := h.userService.UpdateProfile(r.Context(), isu, req)
+	if err != nil {
+		httputil.WriteServiceError(w, err)
+		return
+	}
+
+	response.WriteJSON(w, http.StatusOK, resp)
 }

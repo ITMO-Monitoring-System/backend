@@ -11,9 +11,10 @@ type UserRepository interface {
 	CreateWithAccess(ctx context.Context, user domain.User, passwordHash string, departmentID *int64) error
 	GetByISU(ctx context.Context, isu string) (*domain.User, error)
 	List(ctx context.Context, limit, offset int, role string) ([]domain.User, error)
-	Update(ctx context.Context, user domain.User) error
+	UpdateProfile(ctx context.Context, user domain.User, replacePatronymic bool) (domain.User, error)
 	Delete(ctx context.Context, isu string) error
 	SetPassword(ctx context.Context, isu, password string) error
+	UpdatePassword(ctx context.Context, isu, oldHash, newHash string) error
 	GetUserPassword(ctx context.Context, isu string) (string, error)
 
 	AddFaceEmbeddings(ctx context.Context, userFaces *domain.UserFaces) error
@@ -23,6 +24,7 @@ type UserRepository interface {
 	GetFacesUpdatedAt(ctx context.Context, isu string) (time.Time, error)
 
 	AddRole(ctx context.Context, isu, role string) error
+	AddRoles(ctx context.Context, isu string, roles []string) error
 	GetRoles(ctx context.Context, isu string) ([]string, error)
 }
 

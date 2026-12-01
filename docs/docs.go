@@ -659,6 +659,13 @@ const docTemplate = `{
                 "summary": "Create lecture",
                 "parameters": [
                     {
+                        "type": "string",
+                        "description": "Bearer token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
                         "description": "Lecture payload",
                         "name": "request",
                         "in": "body",
@@ -677,6 +684,18 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
                         "schema": {
                             "$ref": "#/definitions/response.ErrorResponse"
                         }
@@ -735,6 +754,138 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    }
+                }
+            },
+            "put": {
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "lectures"
+                ],
+                "summary": "Update a lecture owned by the authenticated teacher",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Lecture ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Bearer token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    },
+                    {
+                        "description": "Lecture details",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/lecture.CreateLectureRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/lecture.LectureResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "tags": [
+                    "lectures"
+                ],
+                "summary": "Delete an owned lecture without attendance marks",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Lecture ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Bearer token",
+                        "name": "Authorization",
+                        "in": "header",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/response.ErrorResponse"
                         }
@@ -1336,15 +1487,13 @@ const docTemplate = `{
                         "type": "string",
                         "description": "RFC3339 start time",
                         "name": "from",
-                        "in": "query",
-                        "required": true
+                        "in": "query"
                     },
                     {
                         "type": "string",
                         "description": "RFC3339 end time",
                         "name": "to",
-                        "in": "query",
-                        "required": true
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -2292,6 +2441,9 @@ const docTemplate = `{
                 },
                 "department_id": {
                     "type": "integer"
+                },
+                "student_count": {
+                    "type": "integer"
                 }
             }
         },
@@ -2300,12 +2452,21 @@ const docTemplate = `{
             "required": [
                 "date",
                 "group_ids",
-                "subject_id",
-                "teacher_id"
+                "subject_id"
             ],
             "properties": {
+                "camera": {
+                    "type": "string"
+                },
                 "date": {
                     "type": "string"
+                },
+                "duration_minutes": {
+                    "type": "integer"
+                },
+                "expected_revision": {
+                    "description": "Revision from the last read, used on update.",
+                    "type": "integer"
                 },
                 "group_ids": {
                     "type": "array",
@@ -2314,25 +2475,64 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
+                "room": {
+                    "type": "string"
+                },
                 "subject_id": {
                     "type": "integer"
-                },
-                "teacher_id": {
-                    "type": "string"
                 }
             }
         },
         "lecture.LectureListItemResponse": {
             "type": "object",
             "properties": {
+                "camera": {
+                    "type": "string"
+                },
                 "date": {
                     "type": "string"
+                },
+                "department_codes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "department_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "duration_minutes": {
+                    "type": "integer"
+                },
+                "group_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "has_attendance": {
+                    "type": "boolean"
                 },
                 "id": {
                     "type": "integer"
                 },
+                "revision": {
+                    "type": "integer"
+                },
+                "room": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
                 "subject_id": {
                     "type": "integer"
+                },
+                "subject_name": {
+                    "type": "string"
                 },
                 "teacher_id": {
                     "type": "string"
@@ -2342,8 +2542,26 @@ const docTemplate = `{
         "lecture.LectureResponse": {
             "type": "object",
             "properties": {
+                "camera": {
+                    "type": "string"
+                },
                 "date": {
                     "type": "string"
+                },
+                "department_codes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "department_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "integer"
+                    }
+                },
+                "duration_minutes": {
+                    "type": "integer"
                 },
                 "group_ids": {
                     "type": "array",
@@ -2351,11 +2569,26 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
+                "has_attendance": {
+                    "type": "boolean"
+                },
                 "id": {
                     "type": "integer"
                 },
+                "revision": {
+                    "type": "integer"
+                },
+                "room": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
                 "subject_id": {
                     "type": "integer"
+                },
+                "subject_name": {
+                    "type": "string"
                 },
                 "teacher_id": {
                     "type": "string"

@@ -4,15 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"time"
 
 	"github.com/gorilla/mux"
 
 	httputil "monitoring_backend/internal/http/handlers"
+	"monitoring_backend/internal/http/middleware"
 	"monitoring_backend/internal/http/response"
 )
 
 type LectureService interface {
+	Delete(ctx context.Context, id int64, teacherID string) error
+	Update(ctx context.Context, id int64, req CreateLectureRequest) (LectureResponse, error)
 	Create(ctx context.Context, req CreateLectureRequest) (LectureResponse, error)
 	GetByID(ctx context.Context, req GetLectureByIDRequest) (LectureResponse, error)
 	ListByTeacher(ctx context.Context, req ListLecturesByTeacherRequest) ([]LectureListItemResponse, error)
@@ -33,20 +35,17 @@ func NewLectureHandler(service LectureService) *LectureHandler {
 // @Tags         lectures
 // @Accept       json
 // @Produce      json
+// @Param        Authorization header string true "Bearer token"
 // @Param        request  body      lecture.CreateLectureRequest  true  "Lecture payload"
 // @Success      201  {object}  lecture.LectureResponse
 // @Failure      400  {object}  response.ErrorResponse
+// @Failure      401,403  {object}  response.ErrorResponse
 // @Failure      409  {object}  response.ErrorResponse
 // @Failure      500  {object}  response.ErrorResponse
 // @Router       /api/lectures [post]
 func (h *LectureHandler) Create(w http.ResponseWriter, r *http.Request) {
-	var req CreateLectureRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		response.WriteError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-	if req.TeacherID == "" || req.SubjectID <= 0 || req.Date.IsZero() || len(req.GroupIDs) == 0 {
-		response.WriteError(w, http.StatusBadRequest, "teacher_id, subject_id, date, group_ids are required")
+	req, ok := lectureRequest(w, r)
+	if !ok {
 		return
 	}
 
@@ -57,6 +56,84 @@ func (h *LectureHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	response.WriteJSON(w, http.StatusCreated, resp)
+}
+
+// Update godoc
+// @Summary Update a lecture owned by the authenticated teacher
+// @Tags lectures
+// @Accept json
+// @Produce json
+// @Param id path int true "Lecture ID"
+// @Param Authorization header string true "Bearer token"
+// @Param request body CreateLectureRequest true "Lecture details"
+// @Success 200 {object} LectureResponse
+// @Failure 400,401,403,404,409 {object} response.ErrorResponse
+// @Router /api/lectures/{id} [put]
+func (h *LectureHandler) Update(w http.ResponseWriter, r *http.Request) {
+	id, err := httputil.PathInt64(r, "id", mux.Vars(r))
+	if err != nil || id <= 0 {
+		response.WriteError(w, http.StatusBadRequest, "некорректный идентификатор лекции")
+		return
+	}
+	req, ok := lectureRequest(w, r)
+	if !ok {
+		return
+	}
+	item, err := h.service.Update(r.Context(), id, req)
+	if err != nil {
+		httputil.WriteServiceError(w, err)
+		return
+	}
+	response.WriteJSON(w, http.StatusOK, item)
+}
+
+// Delete godoc
+// @Summary Delete an owned lecture without attendance marks
+// @Tags lectures
+// @Param id path int true "Lecture ID"
+// @Param Authorization header string true "Bearer token"
+// @Success 204
+// @Failure 400,401,403,404,409 {object} response.ErrorResponse
+// @Router /api/lectures/{id} [delete]
+func (h *LectureHandler) Delete(w http.ResponseWriter, r *http.Request) {
+	id, err := httputil.PathInt64(r, "id", mux.Vars(r))
+	if err != nil || id <= 0 {
+		response.WriteError(w, http.StatusBadRequest, "некорректный идентификатор лекции")
+		return
+	}
+	actor, ok := lectureTeacher(w, r)
+	if !ok {
+		return
+	}
+	if err := h.service.Delete(r.Context(), id, actor); err != nil {
+		httputil.WriteServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func lectureTeacher(w http.ResponseWriter, r *http.Request) (string, bool) {
+	actor, _ := middleware.UserID(r.Context())
+	role, _ := middleware.Role(r.Context())
+	if role != "teacher" || actor == "" {
+		response.WriteError(w, http.StatusForbidden, "действие доступно только преподавателю")
+		return "", false
+	}
+	return actor, true
+}
+
+func lectureRequest(w http.ResponseWriter, r *http.Request) (CreateLectureRequest, bool) {
+	var req CreateLectureRequest
+	actor, ok := lectureTeacher(w, r)
+	if !ok {
+		return req, false
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		response.WriteError(w, http.StatusBadRequest, "некорректные данные лекции")
+		return req, false
+	}
+	req.TeacherID = actor
+	return req, true
 }
 
 // GetLectureByID godoc
@@ -91,8 +168,8 @@ func (h *LectureHandler) GetByID(w http.ResponseWriter, r *http.Request) {
 // @Tags         lectures
 // @Produce      json
 // @Param        isu   path   string  true  "Teacher ISU"
-// @Param        from  query  string  true  "RFC3339 start time"
-// @Param        to    query  string  true  "RFC3339 end time"
+// @Param        from  query  string  false  "RFC3339 start time"
+// @Param        to    query  string  false  "RFC3339 end time"
 // @Success      200  {array}   lecture.LectureListItemResponse
 // @Failure      400  {object}  response.ErrorResponse
 // @Failure      500  {object}  response.ErrorResponse
@@ -105,11 +182,27 @@ func (h *LectureHandler) ListByTeacher(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := h.service.ListByTeacher(r.Context(), ListLecturesByTeacherRequest{
-		TeacherID: teacherID,
-		From:      time.Time{},
-		To:        time.Time{},
-	})
+	req := ListLecturesByTeacherRequest{TeacherID: teacherID}
+	for _, key := range []string{"from", "to"} {
+		if !r.URL.Query().Has(key) {
+			continue
+		}
+		value, err := httputil.QueryTimeRFC3339(r, key)
+		if err != nil {
+			response.WriteError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if key == "from" {
+			req.From = value
+		} else {
+			req.To = value
+		}
+	}
+	if !req.To.IsZero() && req.To.Before(req.From) {
+		response.WriteError(w, http.StatusBadRequest, "invalid date range")
+		return
+	}
+	resp, err := h.service.ListByTeacher(r.Context(), req)
 	if err != nil {
 		httputil.WriteServiceError(w, err)
 		return

@@ -68,6 +68,7 @@ func New(d Dependencies) *mux.Router {
 	authProtected := api.PathPrefix("/auth").Subrouter()
 	authProtected.Use(jwtMW)
 	authProtected.HandleFunc("/me", d.AuthHandler.Me).Methods(http.MethodGet)
+	authProtected.HandleFunc("/change-password", d.AuthHandler.ChangePassword).Methods(http.MethodPost)
 
 	// lectures (protected)
 	lectureGroup := api.PathPrefix("/lecture").Subrouter()
@@ -97,9 +98,12 @@ func New(d Dependencies) *mux.Router {
 	api.HandleFunc("/subjects", d.Subject.List).Methods("GET")
 	api.HandleFunc("/subjects/{id:[0-9]+}", d.Subject.GetByID).Methods("GET")
 	api.HandleFunc("/subjects/{id:[0-9]+}", d.Subject.Delete).Methods("DELETE")
+	api.Handle("/subjects/{id:[0-9]+}", jwtMW(http.HandlerFunc(d.Subject.Update))).Methods(http.MethodPut)
 	api.HandleFunc("/subjects/by-name/{name}", d.Subject.GetByName).Methods("GET")
 
-	api.HandleFunc("/lectures", d.Lecture.Create).Methods("POST")
+	api.Handle("/lectures", jwtMW(http.HandlerFunc(d.Lecture.Create))).Methods(http.MethodPost)
+	api.Handle("/lectures/{id:[0-9]+}", jwtMW(http.HandlerFunc(d.Lecture.Update))).Methods(http.MethodPut)
+	api.Handle("/lectures/{id:[0-9]+}", jwtMW(http.HandlerFunc(d.Lecture.Delete))).Methods(http.MethodDelete)
 	api.HandleFunc("/lectures/{id:[0-9]+}", d.Lecture.GetByID).Methods("GET")
 	api.HandleFunc("/teachers/{isu}/lectures", d.Lecture.ListByTeacher).Methods("GET")
 	api.HandleFunc("/subjects/{id:[0-9]+}/lectures", d.Lecture.ListBySubject).Methods("GET")
@@ -142,6 +146,7 @@ func New(d Dependencies) *mux.Router {
 	userProtected.HandleFunc("/upload/faces/{isu}", d.User.UploadFaces).Methods(http.MethodPost)
 	userProtected.HandleFunc("/faces/me/meta", d.User.GetMyFacesMeta).Methods(http.MethodGet)
 	userProtected.HandleFunc("/faces/me/{slot}", d.User.GetMyFace).Methods(http.MethodGet)
+	userProtected.HandleFunc("/me", d.User.UpdateMyProfile).Methods(http.MethodPut)
 
 	// consents (protected)
 	consentGroup := userGroup.PathPrefix("/consents").Subrouter()

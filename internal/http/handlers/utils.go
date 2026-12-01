@@ -76,16 +76,23 @@ func QueryTimeRFC3339(r *http.Request, key string) (time.Time, error) {
 }
 
 func WriteServiceError(w http.ResponseWriter, err error) {
+	if errors.Is(err, domain.ErrLectureRunning) || errors.Is(err, domain.ErrLectureHasAttendance) ||
+		errors.Is(err, domain.ErrLectureRoomOccupied) || errors.Is(err, domain.ErrLectureChanged) {
+		response.WriteError(w, http.StatusConflict, err.Error())
+		return
+	}
 	if errors.Is(err, domain.ErrInvalidInput) || errors.Is(err, domain.ErrReportTooLarge) {
 		response.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	// 404
 	if errors.Is(err, pgx.ErrNoRows) ||
+		errors.Is(err, domain.ErrLectureNotFound) ||
 		errors.Is(err, domain.ErrorDepartmentNotFound) ||
 		errors.Is(err, domain.ErrorDepartmentsNotFound) ||
 		errors.Is(err, domain.ErrGroupNotFound) ||
-		errors.Is(err, domain.ErrGroupsNotFound) {
+		errors.Is(err, domain.ErrGroupsNotFound) ||
+		errors.Is(err, domain.ErrUserNotFound) {
 		response.WriteError(w, http.StatusNotFound, err.Error())
 		return
 	}
