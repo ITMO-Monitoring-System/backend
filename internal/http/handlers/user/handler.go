@@ -428,7 +428,7 @@ func (h *UserHandler) GetMyFace(w http.ResponseWriter, r *http.Request) {
 
 // UpdateMyProfile godoc
 // @Summary      Редактирование своего профиля
-// @Description  Обновляет имя, фамилию и отчество текущего пользователя. ИСУ, направление и группа не редактируются этой ручкой.
+// @Description  Обновляет ФИО текущего пользователя. Имя и фамилия обязательны. Если patronymic отсутствует, отчество сохраняется. null или пустая строка очищают отчество.
 // @Tags         users
 // @Accept       json
 // @Produce      json
@@ -437,6 +437,7 @@ func (h *UserHandler) GetMyFace(w http.ResponseWriter, r *http.Request) {
 // @Success      200 {object} ProfileResponse
 // @Failure      400 {object} response.ErrorResponse "Некорректные данные"
 // @Failure      401 {object} response.ErrorResponse "Не авторизован"
+// @Failure      404 {object} response.ErrorResponse "Пользователь не найден"
 // @Failure      500 {object} response.ErrorResponse "Внутренняя ошибка"
 // @Router       /api/user/me [put]
 func (h *UserHandler) UpdateMyProfile(w http.ResponseWriter, r *http.Request) {

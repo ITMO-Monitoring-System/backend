@@ -1,5 +1,7 @@
 package user
 
+import "encoding/json"
+
 type AddUserRequest struct {
 	ISU          string   `json:"isu" validate:"required"`
 	Name         string   `json:"name" validate:"required"`
@@ -52,9 +54,9 @@ type FacesMetaResponse struct {
 }
 
 type UpdateProfileRequest struct {
-	FirstName  string  `json:"first_name"`
-	LastName   string  `json:"last_name"`
-	Patronymic *string `json:"patronymic,omitempty"`
+	FirstName  string          `json:"first_name"`
+	LastName   string          `json:"last_name"`
+	Patronymic json.RawMessage `json:"patronymic,omitempty" swaggertype:"string" extensions:"x-nullable"`
 }
 
 type ProfileResponse struct {

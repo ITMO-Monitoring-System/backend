@@ -201,19 +201,20 @@ func (u *userRepository) GetUserPassword(ctx context.Context, isu string) (strin
 	return password, nil
 }
 
-func (u *userRepository) Update(ctx context.Context, user domain.User) error {
-	tag, err := u.db.Exec(ctx, `
+func (u *userRepository) UpdateProfile(ctx context.Context, user domain.User, replacePatronymic bool) (domain.User, error) {
+	err := u.db.QueryRow(ctx, `
 		UPDATE cores.users
-		SET first_name = $2, last_name = $3, patronymic = $4
+		SET first_name = $2,
+		    last_name = $3,
+		    patronymic = CASE WHEN $5 THEN $4 ELSE patronymic END
 		WHERE isu = $1
-	`, user.ISU, user.FirstName, user.LastName, user.Patronymic)
-	if err != nil {
-		return err
+		RETURNING first_name, last_name, patronymic
+	`, user.ISU, user.FirstName, user.LastName, user.Patronymic, replacePatronymic).
+		Scan(&user.FirstName, &user.LastName, &user.Patronymic)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.User{}, domain.ErrUserNotFound
 	}
-	if tag.RowsAffected() == 0 {
-		return domain.ErrUserNotFound
-	}
-	return nil
+	return user, err
 }
 
 func (u *userRepository) Delete(ctx context.Context, isu string) error {
