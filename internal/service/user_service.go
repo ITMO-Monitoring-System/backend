@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"monitoring_backend/internal/domain"
@@ -9,6 +10,7 @@ import (
 	"monitoring_backend/internal/service/common"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	http "monitoring_backend/internal/http/handlers/user"
 )
@@ -171,6 +173,54 @@ func (s *userService) GetUserFace(ctx context.Context, isu string, slot domain.F
 		return nil, time.Time{}, fmt.Errorf("isu is empty")
 	}
 	return s.userRepo.GetFaceImage(ctx, isu, slot)
+}
+
+func (s *userService) UpdateProfile(ctx context.Context, isu string, request http.UpdateProfileRequest) (http.ProfileResponse, error) {
+	isu = strings.TrimSpace(isu)
+	firstName := strings.TrimSpace(request.FirstName)
+	lastName := strings.TrimSpace(request.LastName)
+	if isu == "" {
+		return http.ProfileResponse{}, fmt.Errorf("%w: не авторизован", domain.ErrInvalidInput)
+	}
+	if firstName == "" || lastName == "" {
+		return http.ProfileResponse{}, fmt.Errorf("%w: имя и фамилия обязательны", domain.ErrInvalidInput)
+	}
+	if utf8.RuneCountInString(firstName) > 125 || utf8.RuneCountInString(lastName) > 125 {
+		return http.ProfileResponse{}, fmt.Errorf("%w: слишком длинное имя или фамилия", domain.ErrInvalidInput)
+	}
+
+	var patronymic *string
+	replacePatronymic := request.Patronymic != nil
+	if replacePatronymic {
+		if err := json.Unmarshal(request.Patronymic, &patronymic); err != nil {
+			return http.ProfileResponse{}, fmt.Errorf("%w: отчество должно быть строкой или null", domain.ErrInvalidInput)
+		}
+	}
+	if patronymic != nil {
+		value := strings.TrimSpace(*patronymic)
+		if utf8.RuneCountInString(value) > 125 {
+			return http.ProfileResponse{}, fmt.Errorf("%w: слишком длинное отчество", domain.ErrInvalidInput)
+		}
+		if value == "" {
+			patronymic = nil
+		} else {
+			patronymic = &value
+		}
+	}
+	if strings.ContainsRune(firstName, 0) || strings.ContainsRune(lastName, 0) ||
+		(patronymic != nil && strings.ContainsRune(*patronymic, 0)) {
+		return http.ProfileResponse{}, fmt.Errorf("%w: недопустимый символ в ФИО", domain.ErrInvalidInput)
+	}
+
+	user := domain.User{ISU: isu, FirstName: firstName, LastName: lastName, Patronymic: patronymic}
+	updated, err := s.userRepo.UpdateProfile(ctx, user, replacePatronymic)
+	if err != nil {
+		return http.ProfileResponse{}, err
+	}
+
+	return http.ProfileResponse{
+		ISU: updated.ISU, FirstName: updated.FirstName, LastName: updated.LastName, Patronymic: updated.Patronymic,
+	}, nil
 }
 
 func (s *userService) GetUserFacesMeta(ctx context.Context, isu string) (http.FacesMetaResponse, error) {
