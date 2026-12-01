@@ -84,8 +84,8 @@ func New(d Dependencies) *mux.Router {
 	api.HandleFunc("/departments/code/{code}", d.Department.GetByCode).Methods("GET")
 
 	api.HandleFunc("/departments/{department_id:[0-9]+}/groups", d.Group.ListByDepartment).Methods("GET")
-	api.HandleFunc("/groups", d.Group.Create).Methods("POST")
-	api.HandleFunc("/groups/bulk", d.Group.BulkCreate).Methods("POST")
+	api.Handle("/groups", jwtMW(http.HandlerFunc(d.Group.Create))).Methods(http.MethodPost)
+	api.Handle("/groups/bulk", jwtMW(http.HandlerFunc(d.Group.BulkCreate))).Methods(http.MethodPost)
 	api.HandleFunc("/groups/{code}", d.Group.GetByCode).Methods("GET")
 	api.HandleFunc("/groups/{code}", d.Group.Delete).Methods("DELETE")
 

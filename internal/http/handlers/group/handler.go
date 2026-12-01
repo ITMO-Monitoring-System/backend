@@ -3,11 +3,16 @@ package group
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 
 	"github.com/gorilla/mux"
 
+	"monitoring_backend/internal/domain"
 	httputil "monitoring_backend/internal/http/handlers"
+	"monitoring_backend/internal/http/middleware"
 	"monitoring_backend/internal/http/response"
 )
 
@@ -83,16 +88,24 @@ func (h *GroupHandler) ListByDepartment(w http.ResponseWriter, r *http.Request) 
 
 // CreateGroup godoc
 // @Summary      Create group
+// @Description  Requires an admin account.
 // @Tags         groups
 // @Accept       json
 // @Produce      json
 // @Param        request  body      group.CreateGroupRequest  true  "Group payload"
 // @Success      201  {object}  group.GroupResponse
 // @Failure      400  {object}  response.ErrorResponse
+// @Failure      401  {object}  response.ErrorResponse
+// @Failure      403  {object}  response.ErrorResponse
 // @Failure      409  {object}  response.ErrorResponse
 // @Failure      500  {object}  response.ErrorResponse
 // @Router       /api/groups [post]
 func (h *GroupHandler) Create(w http.ResponseWriter, r *http.Request) {
+	if role, ok := middleware.Role(r.Context()); !ok || role != "admin" {
+		response.WriteError(w, http.StatusForbidden, "admin only")
+		return
+	}
+
 	var req CreateGroupRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		response.WriteError(w, http.StatusBadRequest, "invalid request body")
@@ -114,37 +127,49 @@ func (h *GroupHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 // BulkCreateGroups godoc
 // @Summary      Массовое создание групп
-// @Description  Создаёт несколько групп в одном направлении за раз. Возвращает отчёт: что создано, что пропущено и почему.
+// @Description  Создаёт до 100 групп в одном направлении и возвращает отчёт. Только для администратора. Максимальный размер запроса — 64 КиБ.
 // @Tags         groups
 // @Accept       json
 // @Produce      json
 // @Param        request  body      group.BulkCreateGroupsRequest  true  "Направление и список кодов групп"
 // @Success      200  {object}  group.BulkCreateGroupsResult
 // @Failure      400  {object}  response.ErrorResponse
+// @Failure      401  {object}  response.ErrorResponse
+// @Failure      403  {object}  response.ErrorResponse
+// @Failure      404  {object}  response.ErrorResponse
+// @Failure      413  {object}  response.ErrorResponse
 // @Failure      500  {object}  response.ErrorResponse
 // @Router       /api/groups/bulk [post]
 func (h *GroupHandler) BulkCreate(w http.ResponseWriter, r *http.Request) {
+	if role, ok := middleware.Role(r.Context()); !ok || role != "admin" {
+		response.WriteError(w, http.StatusForbidden, "admin only")
+		return
+	}
+
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+	var sizeErr *http.MaxBytesError
+	if errors.As(err, &sizeErr) {
+		response.WriteError(w, http.StatusRequestEntityTooLarge, "Список кодов слишком большой.")
+		return
+	}
 	var req BulkCreateGroupsRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		response.WriteError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-	if req.DepartmentID == 0 {
-		response.WriteError(w, http.StatusBadRequest, "department_id is required")
-		return
-	}
-	if len(req.Codes) == 0 {
-		response.WriteError(w, http.StatusBadRequest, "codes is required")
+	if err != nil || json.Unmarshal(body, &req) != nil {
+		response.WriteError(w, http.StatusBadRequest, "Не удалось прочитать список кодов групп.")
 		return
 	}
 
 	resp, err := h.service.BulkCreate(r.Context(), req)
-	if err != nil {
+	switch {
+	case errors.Is(err, domain.ErrInvalidInput):
 		httputil.WriteServiceError(w, err)
-		return
+	case errors.Is(err, domain.ErrorDepartmentNotFound):
+		response.WriteError(w, http.StatusNotFound, "Направление не найдено.")
+	case err != nil:
+		slog.ErrorContext(r.Context(), "bulk group creation failed", "department_id", req.DepartmentID, "error", err)
+		response.WriteError(w, http.StatusInternalServerError, "Не удалось создать группы.")
+	default:
+		response.WriteJSON(w, http.StatusOK, resp)
 	}
-
-	response.WriteJSON(w, http.StatusOK, resp)
 }
 
 // DeleteGroup godoc

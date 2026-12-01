@@ -2,10 +2,10 @@ package service
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"strings"
-
-	"github.com/jackc/pgx/v5/pgconn"
+	"unicode"
+	"unicode/utf8"
 
 	"monitoring_backend/internal/domain"
 	groupdto "monitoring_backend/internal/http/handlers/group"
@@ -49,49 +49,69 @@ func (s *GroupService) Create(ctx context.Context, req groupdto.CreateGroupReque
 	return mapGroup(created), nil
 }
 
-// BulkCreate creates each requested group independently and reports which
-// codes were created and which were skipped (and why), instead of failing
-// the whole batch for one bad code.
+const maxBulkGroupCodes = 100
+const maxGroupCodeLength = 25
+
 func (s *GroupService) BulkCreate(ctx context.Context, req groupdto.BulkCreateGroupsRequest) (groupdto.BulkCreateGroupsResult, error) {
+	if req.DepartmentID <= 0 {
+		return groupdto.BulkCreateGroupsResult{}, fmt.Errorf("%w: выберите направление", domain.ErrInvalidInput)
+	}
+	if len(req.Codes) > maxBulkGroupCodes {
+		return groupdto.BulkCreateGroupsResult{}, fmt.Errorf("%w: можно отправить не больше %d кодов за раз", domain.ErrInvalidInput, maxBulkGroupCodes)
+	}
+
 	result := groupdto.BulkCreateGroupsResult{
-		Created: make([]groupdto.GroupResponse, 0, len(req.Codes)),
+		Created: make([]groupdto.GroupResponse, 0),
 		Skipped: make([]groupdto.BulkGroupSkipped, 0),
 	}
-
-	seen := map[string]bool{}
+	codes := make([]string, 0, len(req.Codes))
+	seen := make(map[string]bool, len(req.Codes))
 	for _, raw := range req.Codes {
 		code := strings.TrimSpace(raw)
-		if code == "" {
-			continue
+		reason := groupCodeProblem(code)
+		if reason != "" {
+			result.Skipped = append(result.Skipped, groupdto.BulkGroupSkipped{Code: code, Reason: reason})
+		} else if seen[code] {
+			result.Skipped = append(result.Skipped, groupdto.BulkGroupSkipped{Code: code, Reason: "Дублируется в списке"})
+		} else {
+			seen[code] = true
+			codes = append(codes, code)
 		}
-		if seen[code] {
-			result.Skipped = append(result.Skipped, groupdto.BulkGroupSkipped{Code: code, Reason: "дублируется в запросе"})
-			continue
-		}
-		seen[code] = true
-
-		created, err := s.repo.Create(ctx, domain.Group{Code: code, DepartmentID: req.DepartmentID})
-		if err != nil {
-			result.Skipped = append(result.Skipped, groupdto.BulkGroupSkipped{Code: code, Reason: bulkCreateSkipReason(err)})
-			continue
-		}
-		result.Created = append(result.Created, mapGroup(created))
+	}
+	if len(codes) == 0 {
+		return groupdto.BulkCreateGroupsResult{}, fmt.Errorf("%w: добавьте хотя бы один допустимый код группы", domain.ErrInvalidInput)
 	}
 
+	created, err := s.repo.CreateMany(ctx, req.DepartmentID, codes)
+	if err != nil {
+		return groupdto.BulkCreateGroupsResult{}, err
+	}
+
+	createdByCode := make(map[string]domain.Group, len(created))
+	for _, group := range created {
+		createdByCode[group.Code] = group
+	}
+	for _, code := range codes {
+		if group, ok := createdByCode[code]; ok {
+			result.Created = append(result.Created, mapGroup(group))
+		} else {
+			result.Skipped = append(result.Skipped, groupdto.BulkGroupSkipped{Code: code, Reason: "Группа с таким кодом уже существует"})
+		}
+	}
 	return result, nil
 }
 
-func bulkCreateSkipReason(err error) string {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		switch pgErr.Code {
-		case "23505":
-			return "группа с таким кодом уже существует"
-		case "23503":
-			return "направление не найдено"
-		}
+func groupCodeProblem(code string) string {
+	switch {
+	case code == "":
+		return "Пустой код"
+	case utf8.RuneCountInString(code) > maxGroupCodeLength:
+		return "Код длиннее 25 символов"
+	case code == "." || code == ".." || strings.ContainsAny(code, "/\\") || strings.ContainsFunc(code, unicode.IsControl):
+		return "Код содержит недопустимые символы"
+	default:
+		return ""
 	}
-	return err.Error()
 }
 
 func (s *GroupService) Delete(ctx context.Context, code string) error {

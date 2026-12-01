@@ -58,6 +58,40 @@ definitions:
       has_more:
         type: boolean
     type: object
+  group.BulkCreateGroupsRequest:
+    properties:
+      codes:
+        items:
+          type: string
+        type: array
+      department_id:
+        type: integer
+    type: object
+  group.BulkCreateGroupsResult:
+    properties:
+      created:
+        items:
+          $ref: '#/definitions/group.GroupResponse'
+        type: array
+      skipped:
+        items:
+          $ref: '#/definitions/group.BulkGroupSkipped'
+        type: array
+    type: object
+  group.BulkGroupSkipped:
+    properties:
+      code:
+        type: string
+      reason:
+        type: string
+    type: object
+  group.CreateGroupRequest:
+    properties:
+      code:
+        type: string
+      department_id:
+        type: integer
+    type: object
   group.GroupResponse:
     properties:
       code:
@@ -682,6 +716,95 @@ paths:
       summary: Get department by code
       tags:
       - departments
+  /api/groups:
+    post:
+      consumes:
+      - application/json
+      description: Requires an admin account.
+      parameters:
+      - description: Group payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/group.CreateGroupRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/group.GroupResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+      summary: Create group
+      tags:
+      - groups
+  /api/groups/bulk:
+    post:
+      consumes:
+      - application/json
+      description: Создаёт до 100 групп в одном направлении и возвращает отчёт. Только
+        для администратора. Максимальный размер запроса — 64 КиБ.
+      parameters:
+      - description: Направление и список кодов групп
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/group.BulkCreateGroupsRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/group.BulkCreateGroupsResult'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "413":
+          description: Request Entity Too Large
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+      summary: Массовое создание групп
+      tags:
+      - groups
   /api/groups/{code}:
     get:
       parameters:

@@ -20,6 +20,7 @@ type GroupRepository interface {
 	GetByCode(ctx context.Context, code string) (domain.Group, error)
 	ListByDepartment(ctx context.Context, departmentID int64) ([]domain.Group, error)
 	Create(ctx context.Context, g domain.Group) (domain.Group, error)
+	CreateMany(ctx context.Context, departmentID int64, codes []string) ([]domain.Group, error)
 	Delete(ctx context.Context, code string) error
 }
 
