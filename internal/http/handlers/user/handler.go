@@ -267,8 +267,11 @@ func (h *UserHandler) AddRole(w http.ResponseWriter, r *http.Request) {
 // @Param        isu query string true "ISU пользователя"
 // @Success      200 {object} user.GetUserRolesResponse
 // @Failure      400 {object} response.ErrorResponse "Некорректный ISU"
+// @Failure      401  {string}  string "Authorization required"
+// @Failure      403  {object}  response.ErrorResponse "Admin only"
 // @Failure      404 {object} response.ErrorResponse "Пользователь не найден"
 // @Failure      500 {object} response.ErrorResponse "Внутренняя ошибка"
+// @Security     BearerAuth
 // @Router       /api/user/roles [get]
 func (h *UserHandler) GetRoles(w http.ResponseWriter, r *http.Request) {
 	isu := strings.TrimSpace(r.URL.Query().Get("isu"))

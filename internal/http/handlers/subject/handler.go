@@ -39,8 +39,11 @@ func NewSubjectHandler(service SubjectService) *SubjectHandler {
 // @Param        request  body      subject.CreateSubjectRequest  true  "Subject payload"
 // @Success      201  {object}  subject.SubjectResponse
 // @Failure      400  {object}  response.ErrorResponse
+// @Failure      401  {string}  string "Authorization required"
+// @Failure      403  {object}  response.ErrorResponse "Admin only"
 // @Failure      409  {object}  response.ErrorResponse
 // @Failure      500  {object}  response.ErrorResponse
+// @Security     BearerAuth
 // @Router       /api/subjects [post]
 func (h *SubjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req CreateSubjectRequest
@@ -201,8 +204,11 @@ func (h *SubjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 // @Param        id  path  int  true  "Subject ID"
 // @Success      204
 // @Failure      400  {object}  response.ErrorResponse
+// @Failure      401  {string}  string "Authorization required"
+// @Failure      403  {object}  response.ErrorResponse "Admin only"
 // @Failure      409  {object}  response.ErrorResponse
 // @Failure      500  {object}  response.ErrorResponse
+// @Security     BearerAuth
 // @Router       /api/subjects/{id} [delete]
 func (h *SubjectHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)

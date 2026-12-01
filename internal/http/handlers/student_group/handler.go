@@ -40,9 +40,12 @@ type setGroupBody struct {
 // @Param        body   body      student_group.SetUserGroupRequest  true  "Group binding payload"
 // @Success      200  {string}  string  "ok"
 // @Failure      400  {object}  response.ErrorResponse
+// @Failure      401  {string}  string "Authorization required"
+// @Failure      403  {object}  response.ErrorResponse "Admin only"
 // @Failure      404  {object}  response.ErrorResponse
 // @Failure      409  {object}  response.ErrorResponse
 // @Failure      500  {object}  response.ErrorResponse
+// @Security     BearerAuth
 // @Router       /api/students/{isu}/group [put]
 func (h *StudentGroupHandler) SetUserGroup(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
@@ -107,7 +110,10 @@ func (h *StudentGroupHandler) GetUserGroup(w http.ResponseWriter, r *http.Reques
 // @Param        isu  path      string  true  "Student ISU"
 // @Success      200  {string}  string  "ok"
 // @Failure      400  {object}  response.ErrorResponse
+// @Failure      401  {string}  string "Authorization required"
+// @Failure      403  {object}  response.ErrorResponse "Admin only"
 // @Failure      500  {object}  response.ErrorResponse
+// @Security     BearerAuth
 // @Router       /api/students/{isu}/group [delete]
 func (h *StudentGroupHandler) RemoveUserGroup(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)

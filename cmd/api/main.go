@@ -2,6 +2,11 @@
 // @version 1.0
 // @description Backend for lecture monitoring via RabbitMQ and WebSocket
 // @BasePath /
+//
+// @securityDefinitions.apikey BearerAuth
+// @in header
+// @name Authorization
+// @description Enter Bearer followed by the access token.
 package main
 
 import (

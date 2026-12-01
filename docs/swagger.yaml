@@ -577,6 +577,48 @@ paths:
       summary: List departments
       tags:
       - departments
+    post:
+      consumes:
+      - application/json
+      parameters:
+      - description: Department payload
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/department.CreateDepartmentRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/department.DepartmentResponse'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Authorization required
+          schema:
+            type: string
+        "403":
+          description: Admin only
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Create department
+      tags:
+      - departments
   /api/departments/{department_id}/groups:
     get:
       parameters:
@@ -686,6 +728,41 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/response.ErrorResponse'
+    delete:
+      parameters:
+      - description: Department ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Authorization required
+          schema:
+            type: string
+        "403":
+          description: Admin only
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Delete department
+      tags:
+      - departments
   /api/departments/code/{code}:
     get:
       parameters:
@@ -833,6 +910,41 @@ paths:
           schema:
             $ref: '#/definitions/response.ErrorResponse'
       summary: Get group by code
+      tags:
+      - groups
+    delete:
+      parameters:
+      - description: Group code
+        in: path
+        name: code
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Authorization required
+          schema:
+            type: string
+        "403":
+          description: Admin only
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Delete group
       tags:
       - groups
   /api/groups/{code}/lectures:
@@ -1279,10 +1391,20 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Authorization required
+          schema:
+            type: string
+        "403":
+          description: Admin only
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
         "500":
           description: Internal Server Error
           schema:
             $ref: '#/definitions/response.ErrorResponse'
+      security:
+      - BearerAuth: []
       summary: Remove student's group binding
       tags:
       - student-groups
@@ -1343,6 +1465,14 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Authorization required
+          schema:
+            type: string
+        "403":
+          description: Admin only
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
         "404":
           description: Not Found
           schema:
@@ -1355,6 +1485,8 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/response.ErrorResponse'
+      security:
+      - BearerAuth: []
       summary: Set student's group
       tags:
       - student-groups
@@ -1410,6 +1542,14 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Authorization required
+          schema:
+            type: string
+        "403":
+          description: Admin only
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
         "409":
           description: Conflict
           schema:
@@ -1418,6 +1558,8 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/response.ErrorResponse'
+      security:
+      - BearerAuth: []
       summary: Create subject
       tags:
       - subjects
@@ -1449,6 +1591,41 @@ paths:
           schema:
             $ref: '#/definitions/response.ErrorResponse'
       summary: Get subject by ID
+      tags:
+      - subjects
+    delete:
+      parameters:
+      - description: Subject ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Authorization required
+          schema:
+            type: string
+        "403":
+          description: Admin only
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Delete subject
       tags:
       - subjects
   /api/subjects/{id}/lectures:
@@ -1753,6 +1930,14 @@ paths:
           description: Некорректный ISU
           schema:
             $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Authorization required
+          schema:
+            type: string
+        "403":
+          description: Admin only
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
         "404":
           description: Пользователь не найден
           schema:
@@ -1761,6 +1946,8 @@ paths:
           description: Внутренняя ошибка
           schema:
             $ref: '#/definitions/response.ErrorResponse'
+      security:
+      - BearerAuth: []
       summary: Получить роли пользователя
       tags:
       - users
@@ -2163,4 +2350,10 @@ paths:
           description: Internal Server Error
           schema:
             $ref: '#/definitions/response.ErrorResponse'
+securityDefinitions:
+  BearerAuth:
+    description: Enter Bearer followed by the access token.
+    in: header
+    name: Authorization
+    type: apiKey
 swagger: "2.0"

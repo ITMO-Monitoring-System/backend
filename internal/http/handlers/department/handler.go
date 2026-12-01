@@ -122,8 +122,11 @@ func (h *DepartmentHandler) GetByCode(w http.ResponseWriter, r *http.Request) {
 // @Param        request  body      department.CreateDepartmentRequest  true  "Department payload"
 // @Success      201  {object}  department.DepartmentResponse
 // @Failure      400  {object}  response.ErrorResponse
+// @Failure      401  {string}  string "Authorization required"
+// @Failure      403  {object}  response.ErrorResponse "Admin only"
 // @Failure      409  {object}  response.ErrorResponse
 // @Failure      500  {object}  response.ErrorResponse
+// @Security     BearerAuth
 // @Router       /api/departments [post]
 func (h *DepartmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req CreateDepartmentRequest
@@ -151,8 +154,11 @@ func (h *DepartmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 // @Param        id  path  int  true  "Department ID"
 // @Success      204
 // @Failure      400  {object}  response.ErrorResponse
+// @Failure      401  {string}  string "Authorization required"
+// @Failure      403  {object}  response.ErrorResponse "Admin only"
 // @Failure      409  {object}  response.ErrorResponse
 // @Failure      500  {object}  response.ErrorResponse
+// @Security     BearerAuth
 // @Router       /api/departments/{id} [delete]
 func (h *DepartmentHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)

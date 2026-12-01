@@ -50,6 +50,10 @@ func New(d Dependencies) *mux.Router {
 	r := mux.NewRouter()
 
 	jwtMW := middleware.JWT(d.JWTManager)
+	adminRole := middleware.RequireRole("admin")
+	adminOnly := func(handler http.HandlerFunc) http.Handler {
+		return jwtMW(adminRole(handler))
+	}
 
 	r.NotFoundHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		response.WriteError(w, http.StatusNotFound, "not_found")
@@ -77,9 +81,9 @@ func New(d Dependencies) *mux.Router {
 	lectureGroup.HandleFunc("/stop", d.LectureManager.StopLecture).Methods(http.MethodPost)
 
 	api.HandleFunc("/departments", d.Department.List).Methods("GET")
-	api.HandleFunc("/departments", d.Department.Create).Methods("POST")
+	api.Handle("/departments", adminOnly(d.Department.Create)).Methods("POST")
 	api.HandleFunc("/departments/{id:[0-9]+}", d.Department.GetByID).Methods("GET")
-	api.HandleFunc("/departments/{id:[0-9]+}", d.Department.Delete).Methods("DELETE")
+	api.Handle("/departments/{id:[0-9]+}", adminOnly(d.Department.Delete)).Methods("DELETE")
 	api.Handle("/departments/{id:[0-9]+}", jwtMW(http.HandlerFunc(d.Department.Update))).Methods(http.MethodPut)
 	api.HandleFunc("/departments/code/{code}", d.Department.GetByCode).Methods("GET")
 
@@ -87,17 +91,17 @@ func New(d Dependencies) *mux.Router {
 	api.Handle("/groups", jwtMW(http.HandlerFunc(d.Group.Create))).Methods(http.MethodPost)
 	api.Handle("/groups/bulk", jwtMW(http.HandlerFunc(d.Group.BulkCreate))).Methods(http.MethodPost)
 	api.HandleFunc("/groups/{code}", d.Group.GetByCode).Methods("GET")
-	api.HandleFunc("/groups/{code}", d.Group.Delete).Methods("DELETE")
+	api.Handle("/groups/{code}", adminOnly(d.Group.Delete)).Methods("DELETE")
 
-	api.HandleFunc("/students/{isu}/group", d.StudentGroup.SetUserGroup).Methods("PUT")
+	api.Handle("/students/{isu}/group", adminOnly(d.StudentGroup.SetUserGroup)).Methods("PUT")
 	api.HandleFunc("/students/{isu}/group", d.StudentGroup.GetUserGroup).Methods("GET")
-	api.HandleFunc("/students/{isu}/group", d.StudentGroup.RemoveUserGroup).Methods("DELETE")
+	api.Handle("/students/{isu}/group", adminOnly(d.StudentGroup.RemoveUserGroup)).Methods("DELETE")
 	api.HandleFunc("/groups/{code}/students", d.StudentGroup.ListUsersByGroup).Methods("GET")
 
-	api.HandleFunc("/subjects", d.Subject.Create).Methods("POST")
+	api.Handle("/subjects", adminOnly(d.Subject.Create)).Methods("POST")
 	api.HandleFunc("/subjects", d.Subject.List).Methods("GET")
 	api.HandleFunc("/subjects/{id:[0-9]+}", d.Subject.GetByID).Methods("GET")
-	api.HandleFunc("/subjects/{id:[0-9]+}", d.Subject.Delete).Methods("DELETE")
+	api.Handle("/subjects/{id:[0-9]+}", adminOnly(d.Subject.Delete)).Methods("DELETE")
 	api.Handle("/subjects/{id:[0-9]+}", jwtMW(http.HandlerFunc(d.Subject.Update))).Methods(http.MethodPut)
 	api.HandleFunc("/subjects/by-name/{name}", d.Subject.GetByName).Methods("GET")
 
@@ -155,7 +159,7 @@ func New(d Dependencies) *mux.Router {
 	consentGroup.HandleFunc("/biometric", d.Consent.GiveBiometric).Methods(http.MethodPost)
 	consentGroup.HandleFunc("/biometric", d.Consent.RevokeBiometric).Methods(http.MethodDelete)
 
-	userGroup.HandleFunc("/roles", d.User.GetRoles).Methods(http.MethodGet)
+	userGroup.Handle("/roles", adminOnly(d.User.GetRoles)).Methods(http.MethodGet)
 
 	// services
 	serviceGroup := api.PathPrefix("/service").Subrouter()

@@ -178,8 +178,11 @@ func (h *GroupHandler) BulkCreate(w http.ResponseWriter, r *http.Request) {
 // @Param        code  path  string  true  "Group code"
 // @Success      204
 // @Failure      400  {object}  response.ErrorResponse
+// @Failure      401  {string}  string "Authorization required"
+// @Failure      403  {object}  response.ErrorResponse "Admin only"
 // @Failure      409  {object}  response.ErrorResponse
 // @Failure      500  {object}  response.ErrorResponse
+// @Security     BearerAuth
 // @Router       /api/groups/{code} [delete]
 func (h *GroupHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
