@@ -2464,6 +2464,10 @@ const docTemplate = `{
                 "duration_minutes": {
                     "type": "integer"
                 },
+                "expected_revision": {
+                    "description": "Revision from the last read, used on update.",
+                    "type": "integer"
+                },
                 "group_ids": {
                     "type": "array",
                     "minItems": 1,
@@ -2513,6 +2517,9 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "id": {
+                    "type": "integer"
+                },
+                "revision": {
                     "type": "integer"
                 },
                 "room": {
@@ -2566,6 +2573,9 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "id": {
+                    "type": "integer"
+                },
+                "revision": {
                     "type": "integer"
                 },
                 "room": {

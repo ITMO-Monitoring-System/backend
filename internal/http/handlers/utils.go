@@ -77,7 +77,7 @@ func QueryTimeRFC3339(r *http.Request, key string) (time.Time, error) {
 
 func WriteServiceError(w http.ResponseWriter, err error) {
 	if errors.Is(err, domain.ErrLectureRunning) || errors.Is(err, domain.ErrLectureHasAttendance) ||
-		errors.Is(err, domain.ErrLectureRoomOccupied) {
+		errors.Is(err, domain.ErrLectureRoomOccupied) || errors.Is(err, domain.ErrLectureChanged) {
 		response.WriteError(w, http.StatusConflict, err.Error())
 		return
 	}

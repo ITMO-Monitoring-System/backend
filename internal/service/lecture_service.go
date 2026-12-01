@@ -45,8 +45,10 @@ func (s *LectureService) save(ctx context.Context, id int64, req lectdto.CreateL
 		return result, fmt.Errorf("%w: длительность должна быть от 1 до %d минут", domain.ErrInvalidInput, domain.MaxLectureDurationMinutes)
 	}
 	schedule := domain.LectureSchedule{
-		Lecture:  domain.Lecture{ID: id, Date: req.Date, SubjectID: req.SubjectID, TeacherID: req.TeacherID},
-		GroupIDs: groups, DurationMinutes: req.DurationMinutes,
+		Lecture:          domain.Lecture{ID: id, Date: req.Date, SubjectID: req.SubjectID, TeacherID: req.TeacherID},
+		GroupIDs:         groups,
+		DurationMinutes:  req.DurationMinutes,
+		ExpectedRevision: req.ExpectedRevision,
 	}
 	if req.Room != nil {
 		room := strings.Join(strings.Fields(*req.Room), " ")

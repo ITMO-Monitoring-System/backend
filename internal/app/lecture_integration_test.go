@@ -110,7 +110,7 @@ func TestLectureScheduleAPI(t *testing.T) {
 	first := item(created)
 	if first.TeacherID != "t2-owner" || first.Room != "Корпус 301" || first.Camera != "Webcam" ||
 		first.DurationMinutes != 60 || !reflect.DeepEqual(first.GroupIDs, []string{"T2G1", "T2G2"}) ||
-		!reflect.DeepEqual(first.DepartmentIDs, []int64{9820, 9821}) || first.HasAttendance {
+		!reflect.DeepEqual(first.DepartmentIDs, []int64{9820, 9821}) || first.HasAttendance || first.Revision != 1 {
 		t.Fatalf("unexpected created lecture: %+v", first)
 	}
 	path := fmt.Sprintf("%s/%d", base, first.ID)
@@ -133,11 +133,26 @@ func TestLectureScheduleAPI(t *testing.T) {
 	check(updated, http.StatusOK, "")
 	got := item(updated)
 	if got.Room != first.Room || got.DurationMinutes != first.DurationMinutes || got.Camera != "" ||
-		!reflect.DeepEqual(got.GroupIDs, []string{"T2G2"}) {
+		!reflect.DeepEqual(got.GroupIDs, []string{"T2G2"}) || got.Revision != first.Revision+1 {
 		t.Fatalf("unexpected updated lecture: %+v", got)
 	}
 	list := send(http.MethodGet, "/api/teachers/t2-owner/lectures", "", "")
 	check(list, http.StatusOK, first.Room)
+
+	const edit = `{"date":"2031-10-01T09:00:00Z","subject_id":9820,"group_ids":["%s"],"room":"%s","expected_revision":%d}`
+	edited := send(http.MethodPut, path, owner, fmt.Sprintf(edit, "T2G1", "Корпус 401", got.Revision))
+	check(edited, http.StatusOK, "")
+	newer := item(edited)
+	if newer.Revision != got.Revision+1 {
+		t.Fatalf("want next revision, got %d", newer.Revision)
+	}
+	stale := send(http.MethodPut, path, owner, fmt.Sprintf(edit, "T2G2", first.Room, got.Revision))
+	check(stale, http.StatusConflict, "лекция уже изменилась")
+	current := send(http.MethodGet, path, "", "")
+	check(current, http.StatusOK, "")
+	if stored := item(current); !reflect.DeepEqual(stored, newer) {
+		t.Fatalf("stale edit changed the lecture: %+v", stored)
+	}
 
 	if _, err := db.Exec(ctx, `INSERT INTO universities_data.lecture_runs (lecture_id, run_id) VALUES ($1, 't2-run')`, first.ID); err != nil {
 		t.Fatal(err)
@@ -164,10 +179,12 @@ func TestLectureScheduleAPI(t *testing.T) {
 	}
 	check(send(http.MethodGet, secondPath, "", ""), http.StatusNotFound, "")
 
-	const concurrentBody = `{"date":"2031-10-01T09:00:00Z","room":"T2 concurrent","subject_id":9820,"group_ids":["T2G1"]}`
+	const concurrentBody = `{"date":"2031-10-01T09:00:00Z","room":"Корпус %s","subject_id":9820,"group_ids":["T2G1"]}`
 	results := make(chan *httptest.ResponseRecorder, 2)
-	for _, token := range []string{owner, other} {
-		go func() { results <- send(http.MethodPost, base, token, concurrentBody) }()
+	for token, suffix := range map[string]string{owner: "Ё401", other: "ё401"} {
+		go func() {
+			results <- send(http.MethodPost, base, token, fmt.Sprintf(concurrentBody, suffix))
+		}()
 	}
 	var createdCount, conflictCount int
 	for range 2 {

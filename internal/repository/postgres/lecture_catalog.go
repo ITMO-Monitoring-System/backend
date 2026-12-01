@@ -15,7 +15,7 @@ import (
 const lectureCatalogQuery = `
  SELECT c.id, c.date, c.subject_id, c.teacher_id, c.subject_name, c.group_ids,
         c.department_ids, c.department_codes, c.status, l.duration_minutes, l.room, l.camera,
-        EXISTS (SELECT FROM visits.lectures_visiting v WHERE v.lecture_id = c.id)
+        EXISTS (SELECT FROM visits.lectures_visiting v WHERE v.lecture_id = c.id), l.revision
  FROM universities_data.lecture_catalog c
  JOIN universities_data.lectures l USING (id)
 `
@@ -25,7 +25,7 @@ func scanLecture(row pgx.CollectableRow) (domain.LectureCatalogItem, error) {
 	err := row.Scan(
 		&item.ID, &item.Date, &item.SubjectID, &item.TeacherID,
 		&item.SubjectName, &item.GroupIDs, &item.DepartmentIDs, &item.DepartmentCodes,
-		&item.Status, &item.DurationMinutes, &item.Room, &item.Camera, &item.HasAttendance,
+		&item.Status, &item.DurationMinutes, &item.Room, &item.Camera, &item.HasAttendance, &item.Revision,
 	)
 	return item, err
 }
@@ -44,6 +44,9 @@ func (r *lectureRepository) SaveSchedule(ctx context.Context, schedule domain.Le
 			}
 			if err := checkLectureStopped(ctx, tx, id); err != nil {
 				return err
+			}
+			if schedule.ExpectedRevision != nil && settings.revision != *schedule.ExpectedRevision {
+				return domain.ErrLectureChanged
 			}
 		}
 		if schedule.DurationMinutes != nil {
@@ -70,7 +73,8 @@ func (r *lectureRepository) SaveSchedule(ctx context.Context, schedule domain.Le
 			}
 		} else {
 			if _, err := tx.Exec(ctx, `UPDATE universities_data.lectures
-                SET date = $1, subject_id = $2, duration_minutes = $3, room = $4, camera = $5
+                SET date = $1, subject_id = $2, duration_minutes = $3, room = $4, camera = $5,
+                    revision = revision + 1
                 WHERE id = $6`, schedule.Date, schedule.SubjectID, settings.duration, settings.room, settings.camera, id); err != nil {
 				return err
 			}
@@ -127,13 +131,15 @@ type lectureSettings struct {
 	duration int
 	room     string
 	camera   string
+	revision int64
 }
 
 func lockOwnedLecture(ctx context.Context, tx pgx.Tx, id int64, teacherID string) (lectureSettings, error) {
 	// Run registration uses the same lock. It also blocks new attendance foreign-key references until commit.
 	var settings lectureSettings
-	err := tx.QueryRow(ctx, `SELECT duration_minutes, room, camera FROM universities_data.lectures
-        WHERE id = $1 AND teacher_id = $2 FOR UPDATE`, id, teacherID).Scan(&settings.duration, &settings.room, &settings.camera)
+	err := tx.QueryRow(ctx, `SELECT duration_minutes, room, camera, revision FROM universities_data.lectures
+        WHERE id = $1 AND teacher_id = $2 FOR UPDATE`, id, teacherID).
+		Scan(&settings.duration, &settings.room, &settings.camera, &settings.revision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = domain.ErrLectureNotFound
 	}
@@ -155,14 +161,17 @@ func checkLectureStopped(ctx context.Context, tx pgx.Tx, id int64) error {
 
 func checkRoomAvailable(ctx context.Context, tx pgx.Tx, id int64, start time.Time, duration int, room string) error {
 	// Serialize concurrent bookings of the same room, including inserts without a lecture row yet.
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('lecture-room:' || lower($1), 0))`, room); err != nil {
+	if _, err := tx.Exec(ctx, `
+        SELECT pg_advisory_xact_lock(hashtextextended('lecture-room:' || lower($1::text COLLATE pg_catalog.pg_c_utf8), 0))
+    `, room); err != nil {
 		return err
 	}
 	end := start.Add(time.Duration(duration) * time.Minute)
 	var occupied bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (
         SELECT 1 FROM universities_data.lectures
-        WHERE id <> $1 AND room <> '' AND lower(room) = lower($2)
+        WHERE id <> $1 AND room <> ''
+          AND lower(room COLLATE pg_catalog.pg_c_utf8) = lower($2::text COLLATE pg_catalog.pg_c_utf8)
           AND date < $3 AND date + duration_minutes * interval '1 minute' > $4
     )`, id, room, end, start).Scan(&occupied); err != nil {
 		return err

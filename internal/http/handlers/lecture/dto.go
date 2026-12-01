@@ -3,13 +3,14 @@ package lecture
 import "time"
 
 type CreateLectureRequest struct {
-	Date            time.Time `json:"date" validate:"required"`
-	SubjectID       int64     `json:"subject_id" validate:"required,gt=0"`
-	TeacherID       string    `json:"-"`
-	GroupIDs        []string  `json:"group_ids" validate:"required,min=1"`
-	DurationMinutes *int      `json:"duration_minutes,omitempty"`
-	Room            *string   `json:"room,omitempty"`
-	Camera          *string   `json:"camera,omitempty"`
+	Date             time.Time `json:"date" validate:"required"`
+	SubjectID        int64     `json:"subject_id" validate:"required,gt=0"`
+	TeacherID        string    `json:"-"`
+	GroupIDs         []string  `json:"group_ids" validate:"required,min=1"`
+	DurationMinutes  *int      `json:"duration_minutes,omitempty"`
+	Room             *string   `json:"room,omitempty"`
+	Camera           *string   `json:"camera,omitempty"`
+	ExpectedRevision *int64    `json:"expected_revision,omitempty"` // Revision from the last read, used on update.
 }
 
 type GetLectureByIDRequest struct {
@@ -48,6 +49,7 @@ type LectureResponse struct {
 	Room            string    `json:"room"`
 	Camera          string    `json:"camera"`
 	HasAttendance   bool      `json:"has_attendance"`
+	Revision        int64     `json:"revision"`
 }
 
 type LectureListItemResponse = LectureResponse
