@@ -190,14 +190,15 @@ func writeAddFacesError(w http.ResponseWriter, err error) {
 
 // AddRole godoc
 // @Summary      Добавить одну или несколько ролей пользователю
-// @Description  Назначает одну или несколько ролей пользователю атомарно (в одной транзакции). Принимает ISU и role (одна роль, для обратной совместимости) и/или roles (список) в JSON.
+// @Description  Назначает все запрошенные роли атомарно. Принимает ISU и role и/или roles. Для запроса с одним полем role возвращает JSON-строку ok.
 // @Tags         users
 // @Accept       json
 // @Produce      json
 // @Param Authorization header string true "Bearer <JWT>"
 // @Param        request body AddUserRoleRequest true "ISU и роль(и) для добавления"
-// @Success      201 {object} AddUserRolesResponse
+// @Success      201 {object} AddUserRolesResponse "Ответ на запрос с массивом roles"
 // @Failure      400 {object} response.ErrorResponse "Некорректный запрос"
+// @Failure      401 {object} response.ErrorResponse "Не авторизован"
 // @Failure      404 {object} response.ErrorResponse "Пользователь не найден"
 // @Failure      409 {object} response.ErrorResponse "Роль уже назначена"
 // @Failure      403 {object} response.ErrorResponse "Нет прав"
@@ -249,6 +250,10 @@ func (h *UserHandler) AddRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Roles == nil {
+		response.WriteJSON(w, http.StatusCreated, "ok")
+		return
+	}
 	response.WriteJSON(w, http.StatusCreated, AddUserRolesResponse{ISU: req.ISU, Roles: assigned})
 }
 
@@ -273,7 +278,7 @@ func (h *UserHandler) GetRoles(w http.ResponseWriter, r *http.Request) {
 
 	roles, err := h.userService.GetUserRoles(r.Context(), isu)
 	if err != nil {
-		response.WriteError(w, http.StatusInternalServerError, err.Error())
+		httputil.WriteServiceError(w, err)
 		return
 	}
 

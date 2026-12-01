@@ -317,72 +317,30 @@ func (u *userRepository) SetPassword(ctx context.Context, isu, password string) 
 }
 
 func (u *userRepository) AddRole(ctx context.Context, isu, role string) error {
-	isu = strings.TrimSpace(isu)
-	role = strings.ToLower(strings.TrimSpace(role))
+	return u.AddRoles(ctx, isu, []string{strings.ToLower(strings.TrimSpace(role))})
+}
 
+// AddRoles inserts the whole batch atomically. A stable insert order keeps
+// concurrent requests from acquiring the role keys in opposite order.
+func (u *userRepository) AddRoles(ctx context.Context, isu string, roles []string) error {
 	_, err := u.db.Exec(ctx, `
 		INSERT INTO cores.users_roles (isu, role)
-		VALUES ($1, $2);
-	`, isu, role)
-
-	if err == nil {
-		return nil
-	}
+		SELECT $1, requested.role
+		FROM unnest($2::text[]) AS requested(role)
+		ORDER BY requested.role
+	`, strings.TrimSpace(isu), roles)
 
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
-		// Preserve domain errors so the HTTP layer can distinguish a conflict from a failure.
-		if pgErr.Code == "23505" {
+		switch pgErr.Code {
+		case "23505":
 			return domain.ErrRoleAlreadyAssigned
-		}
-		// foreign key violation (isu не существует в cores.users)
-		if pgErr.Code == "23503" {
+		case "23503":
 			return domain.ErrUserNotFound
 		}
 	}
 
 	return err
-}
-
-// AddRoles inserts all roles for isu in a single transaction: either all of
-// them are assigned, or none are.
-func (u *userRepository) AddRoles(ctx context.Context, isu string, roles []string) (err error) {
-	isu = strings.TrimSpace(isu)
-
-	tx, err := u.db.Begin(ctx)
-	if err != nil {
-		return err
-	}
-
-	defer func() {
-		if p := recover(); p != nil {
-			_ = tx.Rollback(ctx)
-			panic(p)
-		} else if err != nil {
-			_ = tx.Rollback(ctx)
-		} else {
-			err = tx.Commit(ctx)
-		}
-	}()
-
-	for _, role := range roles {
-		if _, err = tx.Exec(ctx, `
-			INSERT INTO cores.users_roles (isu, role)
-			VALUES ($1, $2);
-		`, isu, role); err != nil {
-			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) {
-				if pgErr.Code == "23505" {
-					err = domain.ErrRoleAlreadyAssigned
-				} else if pgErr.Code == "23503" {
-					err = domain.ErrUserNotFound
-				}
-			}
-			return err
-		}
-	}
-
-	return nil
 }
 
 func (u *userRepository) HasFaceImages(ctx context.Context, isu string) (bool, error) {
