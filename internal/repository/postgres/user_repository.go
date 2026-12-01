@@ -343,26 +343,25 @@ func (u *userRepository) UpdatePassword(ctx context.Context, isu, oldHash, newHa
 }
 
 func (u *userRepository) AddRole(ctx context.Context, isu, role string) error {
-	isu = strings.TrimSpace(isu)
-	role = strings.ToLower(strings.TrimSpace(role))
+	return u.AddRoles(ctx, isu, []string{strings.ToLower(strings.TrimSpace(role))})
+}
 
+// AddRoles inserts the whole batch atomically. A stable insert order keeps
+// concurrent requests from acquiring the role keys in opposite order.
+func (u *userRepository) AddRoles(ctx context.Context, isu string, roles []string) error {
 	_, err := u.db.Exec(ctx, `
 		INSERT INTO cores.users_roles (isu, role)
-		VALUES ($1, $2);
-	`, isu, role)
-
-	if err == nil {
-		return nil
-	}
+		SELECT $1, requested.role
+		FROM unnest($2::text[]) AS requested(role)
+		ORDER BY requested.role
+	`, strings.TrimSpace(isu), roles)
 
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) {
-		// Preserve domain errors so the HTTP layer can distinguish a conflict from a failure.
-		if pgErr.Code == "23505" {
+		switch pgErr.Code {
+		case "23505":
 			return domain.ErrRoleAlreadyAssigned
-		}
-		// foreign key violation (isu не существует в cores.users)
-		if pgErr.Code == "23503" {
+		case "23503":
 			return domain.ErrUserNotFound
 		}
 	}
