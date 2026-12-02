@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 	"github.com/gorilla/websocket"
@@ -14,7 +15,8 @@ import (
 
 func TestLoggingMiddlewarePreservesWebSocketUpgrade(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	server := httptest.NewServer(NewLoggingMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handlerDone := make(chan struct{})
+	handler := NewLoggingMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
 			return
@@ -24,13 +26,25 @@ func TestLoggingMiddlewarePreservesWebSocketUpgrade(t *testing.T) {
 		if err == nil {
 			_ = conn.WriteMessage(websocket.TextMessage, data)
 		}
-	})))
+	}))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(handlerDone)
+		handler.ServeHTTP(w, r)
+	}))
 	defer server.Close()
 	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/api/ws", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() {
+		_ = conn.Close()
+		// httptest.Server.Close does not wait for a hijacked connection's handler.
+		select {
+		case <-handlerDone:
+		case <-time.After(5 * time.Second):
+			t.Error("WebSocket request handler did not finish")
+		}
+	}()
 	if err := conn.WriteMessage(websocket.TextMessage, []byte("hello")); err != nil {
 		t.Fatal(err)
 	}
