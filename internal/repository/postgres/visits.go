@@ -10,7 +10,7 @@ import (
 
 type LectureVisitRepository interface {
 	GetTeacherReport(ctx context.Context, teacherISU string, subjectID int64, filter visits.TeacherReportFilter) (visits.TeacherReport, error)
-	Add(ctx context.Context, v domain.LectureVisit) (*domain.User, error)
+	Add(ctx context.Context, v domain.LectureVisit) (*domain.RecordedObservation, error)
 	Exists(ctx context.Context, lectureID int64, userID string) (bool, error)
 	ListByLecture(ctx context.Context, lectureID int64) ([]domain.LectureVisit, error)
 	ListByUser(ctx context.Context, userID string, from, to time.Time) ([]domain.LectureVisit, error)

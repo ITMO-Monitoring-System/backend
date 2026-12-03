@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -20,6 +21,11 @@ import (
 // StartConsumer читает очередь queue из RabbitMQ и рассылает сообщения всем WS-клиентам lecture_id.
 // Реализован reconnect loop: если RabbitMQ временно недоступен — переподключаемся.
 func StartConsumer(ctx context.Context, amqpURL string, queue string, lectureID int64, hub *ws.Hub) {
+	StartConsumerWithStatus(ctx, amqpURL, queue, lectureID, hub, nil)
+}
+
+// StartConsumerWithStatus reports whether the results queue has a live subscription.
+func StartConsumerWithStatus(ctx context.Context, amqpURL string, queue string, lectureID int64, hub *ws.Hub, onReady func(bool)) {
 	backoff := 1 * time.Second
 	maxBackoff := 20 * time.Second
 
@@ -32,7 +38,10 @@ func StartConsumer(ctx context.Context, amqpURL string, queue string, lectureID 
 		}
 
 		log.Printf("rabbit consumer connecting (lecture_id=%d queue=%s)", lectureID, queue)
-		err := consumeOnce(ctx, amqpURL, queue, lectureID, hub)
+		err := consumeOnce(ctx, amqpURL, queue, lectureID, hub, onReady)
+		if onReady != nil {
+			onReady(false)
+		}
 		if err == nil {
 			log.Printf("rabbit consumer stopped (lecture_id=%d queue=%s)", lectureID, queue)
 			return
@@ -53,7 +62,7 @@ func StartConsumer(ctx context.Context, amqpURL string, queue string, lectureID 
 	}
 }
 
-func consumeOnce(ctx context.Context, amqpURL string, queue string, lectureID int64, hub *ws.Hub) error {
+func consumeOnce(ctx context.Context, amqpURL string, queue string, lectureID int64, hub *ws.Hub, onReady func(bool)) error {
 	conn, err := amqp.Dial(amqpURL)
 	if err != nil {
 		return err
@@ -83,6 +92,9 @@ func consumeOnce(ctx context.Context, amqpURL string, queue string, lectureID in
 	if err != nil {
 		return err
 	}
+	if onReady != nil {
+		onReady(true)
+	}
 	log.Printf("rabbit consumer started (lecture_id=%d queue=%s)", lectureID, queue)
 
 	// Отслеживаем закрытие соединения/канала
@@ -99,29 +111,10 @@ func consumeOnce(ctx context.Context, amqpURL string, queue string, lectureID in
 			if !ok {
 				return amqp.ErrClosed
 			}
-			var result recognitionResult
-			if err := json.Unmarshal(msg.Body, &result); err != nil {
-				slog.Warn("recognition_invalid", "lecture_id", lectureID)
-				if err := msg.Reject(false); err != nil {
-					return err
-				}
-				continue
-			}
-			if result.End {
-				return msg.Ack(false)
-			}
-			slog.Info("recognition_received", "service", "backend", "event", "recognition_received",
-				"lecture_id", lectureID, "run_id", result.RunID, "request_id", result.RequestID, "person_id", result.PersonID, "bytes", len(msg.Body))
-			if err := storeResult(ctx, hub, lectureID, result); err != nil {
-				// Closing the channel requeues the unacked delivery. The outer
-				// reconnect backoff also limits retries during a database outage.
+			if err := handleDelivery(ctx, msg, lectureID, hub.RecordObservation); err != nil {
+				// Closing the channel requeues this unacknowledged delivery.
 				return err
 			}
-			if err := msg.Ack(false); err != nil {
-				return err
-			}
-			slog.Info("recognition_acked", "service", "backend", "event", "recognition_acked",
-				"lecture_id", lectureID, "run_id", result.RunID, "request_id", result.RequestID, "person_id", result.PersonID)
 
 		case err := <-conn_closed:
 			if err != nil {
@@ -139,36 +132,109 @@ func consumeOnce(ctx context.Context, amqpURL string, queue string, lectureID in
 }
 
 type recognitionResult struct {
-	LectureID  int64     `json:"lecture_id"`
-	RunID      string    `json:"run_id"`
-	RequestID  string    `json:"request_id"`
-	PersonID   string    `json:"person_id"`
-	ObservedAt time.Time `json:"observed_at"`
-	End        bool      `json:"end"`
+	LectureID  int64           `json:"lecture_id"`
+	RunID      string          `json:"run_id"`
+	RequestID  string          `json:"request_id"`
+	PersonID   json.RawMessage `json:"person_id"`
+	ObservedAt time.Time       `json:"observed_at"`
+	End        bool            `json:"end"`
+	Status     string          `json:"status"`
+	Outcome    string          `json:"outcome"`
 }
 
-func storeResult(ctx context.Context, hub *ws.Hub, lectureID int64, result recognitionResult) error {
-	if result.PersonID == "" {
-		return nil
+// A nil observation is a valid control message or a recognition without a match.
+func decodeObservation(msg amqp.Delivery, lectureID int64) (*domain.LectureVisit, error) {
+	var result recognitionResult
+	if err := json.Unmarshal(msg.Body, &result); err != nil {
+		return nil, err
 	}
-	var runID pgtype.UUID
-	if result.LectureID != lectureID || (result.RunID != "" && (runID.Scan(result.RunID) != nil || !runID.Valid || result.RequestID == "")) {
-		slog.Warn("recognition_invalid", "lecture_id", lectureID, "run_id", result.RunID, "request_id", result.RequestID)
-		return nil
+	if result.LectureID != lectureID && !(result.End && result.LectureID == 0) {
+		return nil, errors.New("invalid lecture_id")
+	}
+	if result.RunID != "" {
+		var runID pgtype.UUID
+		if runID.Scan(result.RunID) != nil || !runID.Valid {
+			return nil, errors.New("invalid run_id")
+		}
+	}
+	// The manager owns the shared subscription. One run's end marker cannot
+	// stop delivery of pending results or results from another run.
+	if result.End {
+		return nil, nil
+	}
+
+	var personID string
+	if result.PersonID != nil {
+		if err := json.Unmarshal(result.PersonID, &personID); err != nil {
+			return nil, err
+		}
+	}
+	outcome := result.Outcome
+	if outcome == "" {
+		outcome = result.Status
+	}
+	if outcome == "no_match" || outcome == "no_face" {
+		if personID != "" {
+			return nil, errors.New("no-match result contains a person_id")
+		}
+		return nil, nil
+	}
+	// Older producers used an explicit null or empty person_id for no match.
+	if personID == "" && result.PersonID != nil && outcome == "" {
+		return nil, nil
+	}
+	if strings.TrimSpace(personID) == "" || strings.ContainsRune(personID, 0) {
+		return nil, errors.New("invalid person_id")
+	}
+	if result.RequestID == "" {
+		result.RequestID = msg.MessageId
+	}
+	if (result.RunID != "" && strings.TrimSpace(result.RequestID) == "") || strings.ContainsRune(result.RequestID, 0) {
+		return nil, errors.New("invalid request_id")
+	}
+	if result.ObservedAt.IsZero() {
+		result.ObservedAt = msg.Timestamp
 	}
 	if result.ObservedAt.IsZero() {
 		result.ObservedAt = time.Now()
 	}
+	return &domain.LectureVisit{
+		LectureID: lectureID, RunID: result.RunID, UserID: personID, RequestID: result.RequestID, Date: result.ObservedAt,
+	}, nil
+}
+
+func handleDelivery(ctx context.Context, msg amqp.Delivery, lectureID int64, record func(context.Context, domain.LectureVisit) error) error {
+	visit, err := decodeObservation(msg, lectureID)
+	if err != nil {
+		slog.Warn("recognition_invalid", "lecture_id", lectureID, "error", err)
+		return msg.Reject(false)
+	}
+	if visit == nil {
+		return msg.Ack(false)
+	}
+	slog.Info("recognition_received", "service", "backend", "event", "recognition_received",
+		"lecture_id", lectureID, "run_id", visit.RunID, "request_id", visit.RequestID, "person_id", visit.UserID, "bytes", len(msg.Body))
+
 	writeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	err := hub.RecordObservation(writeCtx, domain.LectureVisit{
-		LectureID: lectureID, RunID: result.RunID, UserID: result.PersonID, RequestID: result.RequestID, Date: result.ObservedAt,
-	})
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
-		// A deleted lecture or user cannot be recovered by retrying this result.
-		slog.Warn("recognition_reference_missing", "lecture_id", lectureID, "request_id", result.RequestID, "constraint", pgErr.ConstraintName)
-		return nil
+	if err := record(writeCtx, *visit); err != nil {
+		if errors.Is(err, domain.ErrInvalidObservationRun) {
+			slog.Warn("recognition_invalid", "lecture_id", lectureID, "request_id", visit.RequestID, "error", err)
+			return msg.Reject(false)
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && (strings.HasPrefix(pgErr.Code, "22") || pgErr.Code == "23503") {
+			// Invalid column data or a deleted student/lecture cannot be retried.
+			slog.Warn("recognition_invalid", "lecture_id", lectureID, "request_id", visit.RequestID, "sqlstate", pgErr.Code)
+			return msg.Reject(false)
+		}
+		return err
 	}
-	return err
+
+	if err := msg.Ack(false); err != nil {
+		return err
+	}
+	slog.Info("recognition_acked", "service", "backend", "event", "recognition_acked",
+		"lecture_id", lectureID, "run_id", visit.RunID, "request_id", visit.RequestID, "person_id", visit.UserID)
+	return nil
 }

@@ -94,7 +94,7 @@ func TestAttendanceThroughRabbitMQ(t *testing.T) {
 	ch, err := amqpConn.Channel()
 	requireNoError(t, err)
 	defer ch.Close()
-	queue, err := ch.QueueDeclare("", false, false, false, false, nil)
+	queue, err := ch.QueueDeclare(fmt.Sprintf("attendance-test-%d", time.Now().UnixNano()), true, false, false, false, nil)
 	requireNoError(t, err)
 	defer ch.QueueDelete(queue.Name, false, false, false)
 
@@ -152,11 +152,14 @@ func TestAttendanceThroughRabbitMQ(t *testing.T) {
 	}
 	publish(run1, "replay-1", "attendance-student", 125_000)
 	publish(run1, "replay-2", "attendance-other", 125_000)
+	requireNoError(t, ch.PublishWithContext(ctx, "", queue.Name, false, false,
+		amqp.Publishing{Body: []byte(`{"lecture_id":9000,"end":true}`)}))
 	publish(run2, "replay-1", "attendance-student", 160_000)
 	publish(run2, "single", "attendance-other", 180_000)
 	publish(run2, "last", "attendance-student", 190_000)
 
 	eventCount := 0
+	marks := make(map[string]int64)
 	for {
 		select {
 		case update, ok := <-updates:
@@ -164,6 +167,11 @@ func TestAttendanceThroughRabbitMQ(t *testing.T) {
 				t.Fatal("WebSocket closed before the last update")
 			}
 			eventCount++
+			key := update.RunID + "/" + update.User.ISU
+			if id, seen := marks[key]; update.AttendanceID == 0 || (seen && id != update.AttendanceID) {
+				t.Fatalf("WebSocket attendance for %s changed from %d to %d", key, id, update.AttendanceID)
+			}
+			marks[key] = update.AttendanceID
 			if update.ObservedAt.Equal(start.Add(190 * time.Second)) {
 				if update.RunID != run2 || eventCount != len(offsets)+3 {
 					t.Fatalf("last update: run=%s, events=%d", update.RunID, eventCount)
@@ -176,6 +184,9 @@ func TestAttendanceThroughRabbitMQ(t *testing.T) {
 	}
 
 saved:
+	if len(marks) != 3 || marks[run1+"/attendance-student"] == marks[run2+"/attendance-student"] {
+		t.Fatalf("WebSocket attendance IDs across runs: %v", marks)
+	}
 	var visitsCount, observations, attempts int
 	requireNoError(t, db.QueryRow(ctx, `SELECT count(*) FROM visits.lectures_visiting WHERE lecture_id = 9000`).Scan(&visitsCount))
 	requireNoError(t, db.QueryRow(ctx, `SELECT count(*) FROM visits.lecture_observations WHERE run_id IN ($1, $2)`, run1, run2).Scan(&observations))

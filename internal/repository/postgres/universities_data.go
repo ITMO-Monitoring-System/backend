@@ -42,7 +42,7 @@ type SubjectRepository interface {
 
 type LectureRepository interface {
 	InterruptRun(context.Context, int64, string) error
-	ListUnfinishedRuns(context.Context) ([]domain.LectureRun, error)
+	ListMonitoredRuns(context.Context) ([]domain.LectureRun, error)
 	SetRunFinished(context.Context, int64, string, bool) error
 	SaveSchedule(context.Context, domain.LectureSchedule) (domain.LectureCatalogItem, error)
 	DeleteOwned(ctx context.Context, id int64, teacherID string) error

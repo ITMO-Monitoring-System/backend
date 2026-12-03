@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"monitoring_backend/internal/domain"
 	"monitoring_backend/internal/http/middleware"
@@ -22,35 +23,35 @@ import (
 
 type lectureLookup interface {
 	InterruptRun(context.Context, int64, string) error
-	ListUnfinishedRuns(context.Context) ([]domain.LectureRun, error)
+	ListMonitoredRuns(context.Context) ([]domain.LectureRun, error)
 	SetRunFinished(context.Context, int64, string, bool) error
 	GetByID(context.Context, int64) (domain.Lecture, error)
 }
 
 type resultConsumer struct {
-	queue  string
-	runs   map[string]struct{}
-	cancel context.CancelFunc
+	queue      string
+	runs       map[string]struct{}
+	cancel     context.CancelFunc
+	subscribed atomic.Bool
 }
 
 type Manager struct {
 	mu sync.Mutex
 
-	running  map[int64]resultConsumer
-	hub      *ws.Hub
+	running  map[int64]*resultConsumer
+	snapshot recognitionSnapshot
 	amqpURL  string
 	lectures lectureLookup
-	consume  func(context.Context, string, int64)
+	consume  func(context.Context, string, int64, func(bool))
 }
 
 func NewManager(hub *ws.Hub, amqpURL string, lectures lectureLookup) *Manager {
 	return &Manager{
-		running:  make(map[int64]resultConsumer),
-		hub:      hub,
+		running:  make(map[int64]*resultConsumer),
 		amqpURL:  amqpURL,
 		lectures: lectures,
-		consume: func(ctx context.Context, queue string, id int64) {
-			rabbit.StartConsumer(ctx, amqpURL, queue, id, hub)
+		consume: func(ctx context.Context, queue string, id int64, onReady func(bool)) {
+			rabbit.StartConsumerWithStatus(ctx, amqpURL, queue, id, hub, onReady)
 		},
 	}
 }
@@ -156,16 +157,22 @@ func (m *Manager) startLecture(w http.ResponseWriter, r *http.Request, requireOw
 		response.WriteJSON(w, http.StatusOK, "Consumer already running")
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	m.running[req.LectureID] = resultConsumer{
-		queue: req.Queue, runs: map[string]struct{}{req.RunID: {}}, cancel: cancel,
-	}
+	current = m.startConsumer(req.LectureID, req.Queue)
+	current.runs[req.RunID] = struct{}{}
 	m.mu.Unlock()
 
-	slog.Info("lecture_consumer_started", "service", "backend", "event", "lecture_consumer_started", "lecture_id", req.LectureID, "queue", req.Queue)
-	go m.consume(ctx, req.Queue, req.LectureID)
-
 	response.WriteJSON(w, http.StatusOK, "Consumer started")
+}
+
+// The caller holds m.mu. Each subscription owns its readiness flag, so a late
+// disconnect from a canceled worker cannot clear its replacement's readiness.
+func (m *Manager) startConsumer(lectureID int64, queue string) *resultConsumer {
+	ctx, cancel := context.WithCancel(context.Background())
+	current := &resultConsumer{queue: queue, runs: make(map[string]struct{}), cancel: cancel}
+	m.running[lectureID] = current
+	slog.Info("lecture_consumer_started", "service", "backend", "event", "lecture_consumer_started", "lecture_id", lectureID, "queue", queue)
+	go m.consume(ctx, queue, lectureID, current.subscribed.Store)
+	return current
 }
 
 // StopLecture handles the internal callback from face recognition.

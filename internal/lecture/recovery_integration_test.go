@@ -64,7 +64,7 @@ func TestLectureRecovery(t *testing.T) {
 	_, err = db.Exec(ctx, `INSERT INTO cores.users VALUES ('recovery-test','Recovery','Test',NULL);
         INSERT INTO universities_data.subjects VALUES (9851,'Recovery test');
         INSERT INTO universities_data.lectures (id,date,subject_id,teacher_id)
-        SELECT id, now(), 9851, 'recovery-test' FROM generate_series(9851,9854) AS id;`)
+        SELECT id, now(), 9851, 'recovery-test' FROM generate_series(9851,9855) AS id;`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestLectureRecovery(t *testing.T) {
 		queue string
 	}
 	consumers := make(chan consumer, 10)
-	manager.consume = func(ctx context.Context, queue string, id int64) {
+	manager.consume = func(ctx context.Context, queue string, id int64, _ func(bool)) {
 		consumers <- consumer{id, ctx, queue}
 	}
 	body := fmt.Sprintf(`{"ok":true,"lectures":[
@@ -230,6 +230,50 @@ func TestLectureRecovery(t *testing.T) {
 	if err := db.QueryRow(ctx, `SELECT status FROM universities_data.lecture_catalog WHERE id=9851`).Scan(&status); err != nil || status != "completed" {
 		t.Fatalf("catalog status %q: %v", status, err)
 	}
+	t.Run("interruption survives overlap until replacement or stop", func(t *testing.T) {
+		assertMonitored := func(wantInterrupted, wantActive bool) {
+			t.Helper()
+			runs, err := repo.ListMonitoredRuns(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			foundInterrupted, foundActive := false, false
+			for _, run := range runs {
+				if run.LectureID == 9855 {
+					foundInterrupted = foundInterrupted || (run.RunID == oldRun && run.Interrupted)
+					foundActive = foundActive || (run.RunID == liveRun && !run.Interrupted)
+				}
+			}
+			if foundInterrupted != wantInterrupted || foundActive != wantActive {
+				t.Fatalf("interrupted=%t, active=%t, runs=%+v", foundInterrupted, foundActive, runs)
+			}
+		}
+		for _, id := range []string{oldRun, liveRun} {
+			if err := repo.SetRunFinished(ctx, 9855, id, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := repo.InterruptRun(ctx, 9855, oldRun); err != nil {
+			t.Fatal(err)
+		}
+		assertMonitored(true, true)
+		if err := repo.SetRunFinished(ctx, 9855, missedStart, false); err != nil {
+			t.Fatal(err)
+		}
+		assertMonitored(false, true)
+		if err := repo.SetRunFinished(ctx, 9855, oldRun, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.InterruptRun(ctx, 9855, oldRun); err != nil {
+			t.Fatal(err)
+		}
+		assertMonitored(true, true)
+		if err := repo.SetRunFinished(ctx, 9855, oldRun, true); err != nil {
+			t.Fatal(err)
+		}
+		assertMonitored(false, true)
+	})
+
 }
 
 func TestInputQueueRunID(t *testing.T) {

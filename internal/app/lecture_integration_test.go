@@ -98,6 +98,8 @@ func TestLectureScheduleAPI(t *testing.T) {
 		return result
 	}
 
+	check(send(http.MethodGet, "/api/health", "", ""), http.StatusOK, "ok")
+	check(send(http.MethodGet, "/api/service/ready", "", ""), http.StatusServiceUnavailable, `"snapshot":"pending"`)
 	const base = "/api/lectures"
 	const body = `{"date":"2031-10-01T09:00:00Z","duration_minutes":60,"room":"  Корпус   301 ","camera":" Webcam ","subject_id":9820,"group_ids":["T2G1","T2G2","T2G1"],"teacher_id":"t2-other"}`
 	check(send(http.MethodPost, base, "", body), http.StatusUnauthorized, "")

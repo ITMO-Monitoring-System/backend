@@ -9,7 +9,8 @@ var ErrLectureRunning = errors.New("сначала остановите лекц
 var ErrLectureRunFinished = errors.New("lecture run is already finished")
 
 type LectureRun struct {
-	LectureID int64
-	RunID     string
-	StartedAt time.Time
+	LectureID   int64
+	RunID       string
+	StartedAt   time.Time
+	Interrupted bool
 }
