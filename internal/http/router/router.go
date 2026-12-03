@@ -163,6 +163,7 @@ func New(d Dependencies) *mux.Router {
 
 	// services
 	serviceGroup := api.PathPrefix("/service").Subrouter()
+	serviceGroup.HandleFunc("/ready", d.LectureManager.Readiness).Methods(http.MethodGet)
 	serviceGroup.HandleFunc("/dataset", d.DataSet.Get).Methods(http.MethodGet)
 	serviceGroup.HandleFunc("/lecture/{id}/exists", d.LectureManager.CheckLecture).Methods(http.MethodGet)
 	serviceGroup.HandleFunc("/lecture/start", d.LectureManager.StartLecture).Methods(http.MethodPost)

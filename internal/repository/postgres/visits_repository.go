@@ -2,13 +2,16 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"monitoring_backend/internal/domain"
-	"monitoring_backend/internal/http/handlers/visits"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"monitoring_backend/internal/domain"
+	"monitoring_backend/internal/http/handlers/visits"
 )
 
 type lectureVisitsRepository struct {
@@ -21,8 +24,8 @@ func NewLectureVisitsRepository(db *pgxpool.Pool) *lectureVisitsRepository {
 	}
 }
 
-// Add returns a nil user for an observation that was already committed.
-func (v *lectureVisitsRepository) Add(ctx context.Context, visit domain.LectureVisit) (*domain.User, error) {
+// Add returns the committed attendance ID and observation, including on redelivery.
+func (v *lectureVisitsRepository) Add(ctx context.Context, visit domain.LectureVisit) (*domain.RecordedObservation, error) {
 	tx, err := v.db.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -30,46 +33,76 @@ func (v *lectureVisitsRepository) Add(ctx context.Context, visit domain.LectureV
 	defer tx.Rollback(ctx)
 
 	if visit.RunID == "" {
-		_, err = tx.Exec(ctx, `INSERT INTO visits.lectures_visiting (lecture_id, user_id, date)
-			VALUES ($1, $2, $3)`, visit.LectureID, visit.UserID, visit.Date)
-	} else {
-		// A duplicate request leaves the entire transaction unchanged, including
-		// the visit that may have been tentatively created for a different user.
-		_, err = tx.Exec(ctx, `INSERT INTO visits.lectures_visiting (lecture_id, user_id, date, run_id)
-			VALUES ($1, $2, $3, $4) ON CONFLICT (run_id, user_id) DO NOTHING`,
-			visit.LectureID, visit.UserID, visit.Date, visit.RunID)
-		if err == nil {
-			result, insertErr := tx.Exec(ctx, `INSERT INTO visits.lecture_observations (run_id, user_id, request_id, observed_at)
-				VALUES ($1, $2, $3, $4) ON CONFLICT (run_id, request_id) DO NOTHING`,
-				visit.RunID, visit.UserID, visit.RequestID, visit.Date)
-			if insertErr != nil || result.RowsAffected() == 0 {
-				return nil, insertErr
-			}
-			_, err = tx.Exec(ctx, `UPDATE visits.lectures_visiting
-				SET date = $1 WHERE run_id = $2 AND user_id = $3 AND date > $1`,
-				visit.Date, visit.RunID, visit.UserID)
+		visit.RunID, err = activeAttendanceRun(ctx, tx, visit.LectureID)
+		if err != nil {
+			return nil, err
 		}
 	}
+	_, err = tx.Exec(ctx, `INSERT INTO visits.lectures_visiting AS v (lecture_id, user_id, date, run_id)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (run_id, user_id) DO UPDATE SET date = EXCLUDED.date
+        WHERE v.lecture_id = EXCLUDED.lecture_id AND v.date > EXCLUDED.date`, visit.LectureID, visit.UserID, visit.Date, visit.RunID)
 	if err != nil {
 		return nil, err
 	}
 
-	user := &domain.User{ISU: visit.UserID}
-	const selectQuery = `
-		SELECT u.last_name, u.first_name, u.patronymic, sg.group_code
-		FROM cores.users u
-		LEFT JOIN universities_data.students_groups sg ON sg.user_id = u.isu
-		WHERE u.isu = $1
-	`
-	err = tx.QueryRow(ctx, selectQuery, user.ISU).Scan(
-		&user.LastName, &user.FirstName, &user.Patronymic, &user.GroupCode)
+	// Old producers may have no delivery ID at all. Preserve each such observation.
+	requestID := visit.RequestID
+	err = tx.QueryRow(ctx, `INSERT INTO visits.lecture_observations (run_id, user_id, request_id, observed_at)
+        VALUES ($1, $2, COALESCE(NULLIF($3, ''), gen_random_uuid()::text), $4)
+        ON CONFLICT (run_id, request_id) DO NOTHING RETURNING request_id`,
+		visit.RunID, visit.UserID, visit.RequestID, visit.Date).Scan(&requestID)
+	duplicate := errors.Is(err, pgx.ErrNoRows)
+	if err != nil && !duplicate {
+		return nil, err
+	}
+
+	result := &domain.RecordedObservation{RunID: visit.RunID, Duplicate: duplicate}
+	var storedLectureID int64
+	err = tx.QueryRow(ctx, `SELECT v.id, v.lecture_id, o.observed_at,
+        (SELECT latest.observed_at FROM visits.lecture_observations latest
+         WHERE latest.run_id = o.run_id AND latest.user_id = o.user_id ORDER BY latest.observed_at DESC LIMIT 1),
+        u.isu, u.last_name, u.first_name, u.patronymic, sg.group_code
+        FROM visits.lecture_observations o
+        JOIN visits.lectures_visiting v USING (run_id, user_id)
+        JOIN cores.users u ON u.isu = o.user_id
+        LEFT JOIN universities_data.students_groups sg ON sg.user_id = u.isu
+        WHERE o.run_id = $1 AND o.request_id = $2`, visit.RunID, requestID).
+		Scan(&result.AttendanceID, &storedLectureID, &result.ObservedAt, &result.LastSeenAt, &result.User.ISU, &result.User.LastName,
+			&result.User.FirstName, &result.User.Patronymic, &result.User.GroupCode)
 	if err != nil {
 		return nil, err
+	}
+	if storedLectureID != visit.LectureID {
+		return nil, fmt.Errorf("%w: request belongs to a different lecture", domain.ErrInvalidObservationRun)
+	}
+	if duplicate {
+		// Roll back the tentative mark, including a conflicting person or an earlier timestamp.
+		return result, nil
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return user, nil
+	return result, nil
+}
+
+func activeAttendanceRun(ctx context.Context, tx pgx.Tx, lectureID int64) (string, error) {
+	// Run start, stop and recovery take FOR UPDATE on the same lecture row.
+	// Hold a compatible reader lock through commit so the launch cannot change mid-write.
+	var lockedID int64
+	if err := tx.QueryRow(ctx, `SELECT id FROM universities_data.lectures WHERE id = $1 FOR KEY SHARE`, lectureID).Scan(&lockedID); err != nil {
+		return "", err
+	}
+	rows, err := tx.Query(ctx, `SELECT COALESCE(NULLIF(run_id, ''), legacy_attendance_run_id::text)
+        FROM universities_data.lecture_runs WHERE lecture_id = $1 AND NOT finished LIMIT 2`, lectureID)
+	if err != nil {
+		return "", err
+	}
+	runID, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[string])
+	if errors.Is(err, pgx.ErrTooManyRows) {
+		return "", fmt.Errorf("%w: multiple active runs for lecture %d", domain.ErrInvalidObservationRun, lectureID)
+	}
+	return runID, err
 }
 
 func (v *lectureVisitsRepository) Exists(ctx context.Context, lectureID int64, userID string) (bool, error) {

@@ -1,0 +1,1 @@
+ALTER TABLE universities_data.lecture_runs DROP COLUMN legacy_attendance_run_id;

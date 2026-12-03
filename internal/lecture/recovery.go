@@ -22,6 +22,7 @@ const runStartGrace = 30 * time.Second
 
 type recognizingLecture struct {
 	LectureID int64  `json:"lecture_id"`
+	RunID     string `json:"run_id"`
 	Running   *bool  `json:"running"`
 	InQueue   string `json:"in_queue"`
 	OutQueue  string `json:"out_queue"`
@@ -50,44 +51,22 @@ func (m *Manager) Maintain(ctx context.Context, statusURL string) {
 }
 
 func (m *Manager) reconcile(ctx context.Context, client *http.Client, statusURL string, checkedAt time.Time) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, statusURL, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("recognizing status: HTTP %d", resp.StatusCode)
-	}
-	var snapshot struct {
-		OK       bool                  `json:"ok"`
-		Lectures *[]recognizingLecture `json:"lectures"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&snapshot); err != nil {
-		return fmt.Errorf("recognizing status: %w", err)
-	}
-	if !snapshot.OK || snapshot.Lectures == nil {
-		return errors.New("incomplete recognizing status")
-	}
-	for _, item := range *snapshot.Lectures {
-		if item.LectureID <= 0 || item.Running == nil || (*item.Running && (item.InQueue == "" || item.OutQueue == "")) {
-			return errors.New("invalid recognizing lecture status")
-		}
-	}
-
+	lectures, err := readRecognizingStatus(ctx, client, statusURL)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// An unsuccessful check immediately invalidates the previous snapshot.
+	m.snapshot = recognitionSnapshot{checkedAt: checkedAt}
+	if err != nil {
+		return err
+	}
 	live := make(map[int64]map[string]string)
-	for _, item := range *snapshot.Lectures {
+	for key, item := range lectures {
 		if !*item.Running {
 			continue
 		}
 		// Tracking appends the UUID of the run to its input queue name.
 		// Legacy queues have no UUID suffix and use the empty run ID.
-		runID := inputQueueRunID(item.InQueue)
+		runID := key.runID
 		if err := m.lectures.SetRunFinished(ctx, item.LectureID, runID, false); err != nil {
 			if errors.Is(err, domain.ErrLectureRunFinished) || errors.Is(err, pgx.ErrNoRows) {
 				continue // A stop may have committed while the HTTP snapshot was in flight.
@@ -99,21 +78,21 @@ func (m *Manager) reconcile(ctx context.Context, client *http.Client, statusURL 
 		}
 		live[item.LectureID][runID] = item.OutQueue
 	}
-	runs, err := m.lectures.ListUnfinishedRuns(ctx)
+	runs, err := m.lectures.ListMonitoredRuns(ctx)
 	if err != nil {
 		return err
 	}
 	for _, run := range runs {
+		if run.Interrupted {
+			continue // Already reported as interrupted until recovery, replacement, or explicit stop.
+		}
 		if queue, ok := live[run.LectureID][run.RunID]; ok {
 			current, exists := m.running[run.LectureID]
 			if exists && current.queue != queue {
 				return fmt.Errorf("lecture %d uses a different results queue", run.LectureID)
 			}
 			if !exists {
-				consumerCtx, cancel := context.WithCancel(context.Background())
-				current = resultConsumer{queue: queue, runs: make(map[string]struct{}), cancel: cancel}
-				m.running[run.LectureID] = current
-				go m.consume(consumerCtx, queue, run.LectureID)
+				current = m.startConsumer(run.LectureID, queue)
 			}
 			current.runs[run.RunID] = struct{}{}
 			continue
@@ -132,9 +111,63 @@ func (m *Manager) reconcile(ctx context.Context, client *http.Client, statusURL 
 				delete(m.running, run.LectureID)
 			}
 		}
-		slog.Info("lecture_run_recovered", "lecture_id", run.LectureID, "run_id", run.RunID)
+		slog.Warn("lecture_run_interrupted", "lecture_id", run.LectureID, "run_id", run.RunID)
 	}
+	m.snapshot.lectures = lectures
 	return nil
+}
+
+func readRecognizingStatus(ctx context.Context, client *http.Client, url string) (map[runKey]recognizingLecture, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("recognizing status: HTTP %d", resp.StatusCode)
+	}
+	const maxSize = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxSize {
+		return nil, errors.New("recognizing status too large")
+	}
+	var snapshot struct {
+		OK       bool                 `json:"ok"`
+		Lectures []recognizingLecture `json:"lectures"`
+	}
+	if err := json.Unmarshal(body, &snapshot); err != nil {
+		return nil, fmt.Errorf("recognizing status: %w", err)
+	}
+	if !snapshot.OK || snapshot.Lectures == nil {
+		return nil, errors.New("incomplete recognizing status")
+	}
+	lectures := make(map[runKey]recognizingLecture, len(snapshot.Lectures))
+	for _, item := range snapshot.Lectures {
+		if item.LectureID <= 0 || item.Running == nil || (*item.Running && (item.InQueue == "" || item.OutQueue == "")) {
+			return nil, errors.New("invalid recognizing lecture status")
+		}
+		runID := inputQueueRunID(item.InQueue)
+		if item.RunID != "" {
+			var id pgtype.UUID
+			if id.Scan(item.RunID) != nil || !id.Valid || (runID != "" && item.RunID != runID) {
+				return nil, errors.New("invalid recognizing run ID")
+			}
+			runID = item.RunID
+		}
+		key := runKey{item.LectureID, runID}
+		if _, exists := lectures[key]; exists {
+			return nil, errors.New("duplicate recognizing run")
+		}
+		lectures[key] = item
+	}
+	return lectures, nil
 }
 
 func inputQueueRunID(queue string) string {

@@ -118,12 +118,15 @@ func (r *lectureRepository) SetRunFinished(ctx context.Context, id int64, run st
 			return err
 		}
 		var active bool
-		err := tx.QueryRow(ctx, `INSERT INTO universities_data.lecture_runs (lecture_id, run_id)
-            VALUES ($1, $2)
+		err := tx.QueryRow(ctx, `INSERT INTO universities_data.lecture_runs (lecture_id, run_id, legacy_attendance_run_id)
+            VALUES ($1, $2, CASE WHEN $2::text = '' THEN gen_random_uuid() END)
 			ON CONFLICT (lecture_id, run_id) DO UPDATE
 			SET finished = CASE WHEN EXCLUDED.run_id = '' OR lecture_runs.interrupted THEN false ELSE lecture_runs.finished END,
 			    started_at = CASE WHEN (EXCLUDED.run_id = '' OR lecture_runs.interrupted) AND lecture_runs.finished
 			                      THEN clock_timestamp() ELSE lecture_runs.started_at END,
+			    legacy_attendance_run_id = CASE
+			        WHEN EXCLUDED.run_id = '' AND lecture_runs.finished AND NOT lecture_runs.interrupted
+			        THEN EXCLUDED.legacy_attendance_run_id ELSE lecture_runs.legacy_attendance_run_id END,
 			    interrupted = false
 			RETURNING NOT finished`, id, run).Scan(&active)
 		if err == nil && !active {
@@ -142,21 +145,26 @@ func (r *lectureRepository) InterruptRun(ctx context.Context, id int64, run stri
 			return err
 		}
 		_, err := tx.Exec(ctx, `UPDATE universities_data.lecture_runs
-            SET finished = true, interrupted = true
+            SET finished = true, interrupted = true, interrupted_at = clock_timestamp()
             WHERE lecture_id = $1 AND run_id = $2 AND NOT finished`, id, run)
 		return err
 	})
 }
 
-func (r *lectureRepository) ListUnfinishedRuns(ctx context.Context) ([]domain.LectureRun, error) {
-	rows, err := r.db.Query(ctx, `SELECT lecture_id, run_id, started_at
-        FROM universities_data.lecture_runs WHERE NOT finished ORDER BY lecture_id, run_id`)
+func (r *lectureRepository) ListMonitoredRuns(ctx context.Context) ([]domain.LectureRun, error) {
+	rows, err := r.db.Query(ctx, `SELECT r.lecture_id, r.run_id, r.started_at, r.interrupted
+        FROM universities_data.lecture_runs r
+        WHERE NOT r.finished OR (r.interrupted AND NOT EXISTS (
+            SELECT 1 FROM universities_data.lecture_runs newer
+            WHERE newer.lecture_id = r.lecture_id AND newer.started_at > r.interrupted_at
+        ))
+        ORDER BY r.lecture_id, r.run_id`)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.LectureRun, error) {
 		var run domain.LectureRun
-		err := row.Scan(&run.LectureID, &run.RunID, &run.StartedAt)
+		err := row.Scan(&run.LectureID, &run.RunID, &run.StartedAt, &run.Interrupted)
 		return run, err
 	})
 }

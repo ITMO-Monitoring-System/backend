@@ -10,9 +10,12 @@ type UserResponse struct {
 }
 
 type UserVisitsLectureResponse struct {
-	User       UserResponse `json:"user"`
-	LectureID  int64        `json:"lecture_id"`
-	RunID      string       `json:"run_id,omitempty"`
-	ObservedAt time.Time    `json:"observed_at"`
-	Group      *string      `json:"group"`
+	AttendanceID int64        `json:"attendance_id"`
+	Duplicate    bool         `json:"-"`
+	User         UserResponse `json:"user"`
+	LectureID    int64        `json:"lecture_id"`
+	RunID        string       `json:"run_id,omitempty"`
+	ObservedAt   time.Time    `json:"observed_at"`
+	LastSeenAt   time.Time    `json:"last_seen_at"`
+	Group        *string      `json:"group"`
 }

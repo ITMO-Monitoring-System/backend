@@ -64,21 +64,21 @@ func (h *Hub) Unsubscribe(c *Client, lectureID int64) {
 // RecordObservation commits the visit before notifying WebSocket subscribers.
 func (h *Hub) RecordObservation(ctx context.Context, visit domain.LectureVisit) error {
 	start := time.Now()
-	user, err := h.serv.AddUserVisitsLecture(ctx, visit)
+	observation, err := h.serv.AddUserVisitsLecture(ctx, visit)
 	if err != nil {
 		slog.Error("visit_write_failed", "service", "backend", "event", "visit_write_failed",
 			"lecture_id", visit.LectureID, "run_id", visit.RunID, "request_id", visit.RequestID, "error_type", fmt.Sprintf("%T", err))
 		return err
 	}
-	if user == nil {
+	if observation.Duplicate {
 		slog.Info("visit_deduplicated", "service", "backend", "event", "visit_deduplicated",
-			"lecture_id", visit.LectureID, "run_id", visit.RunID, "request_id", visit.RequestID)
+			"lecture_id", visit.LectureID, "run_id", observation.RunID, "request_id", visit.RequestID, "attendance_id", observation.AttendanceID)
 		return nil
 	}
 	slog.Info("visit_written", "service", "backend", "event", "visit_written", "lecture_id", visit.LectureID,
-		"run_id", visit.RunID, "request_id", visit.RequestID, "person_id", visit.UserID, "duration_ms", time.Since(start).Milliseconds())
+		"run_id", observation.RunID, "request_id", visit.RequestID, "person_id", visit.UserID, "duration_ms", time.Since(start).Milliseconds())
 
-	payload, err := json.Marshal(user)
+	payload, err := json.Marshal(observation)
 	if err != nil {
 		slog.Error("ws_payload_failed", "lecture_id", visit.LectureID, "request_id", visit.RequestID, "error", err)
 		return nil
@@ -97,7 +97,7 @@ func (h *Hub) RecordObservation(ctx context.Context, visit domain.LectureVisit) 
 		}
 	}
 	slog.Info("ws_fanout_summary", "service", "backend", "event", "ws_fanout_summary",
-		"lecture_id", visit.LectureID, "run_id", visit.RunID, "request_id", visit.RequestID,
+		"lecture_id", visit.LectureID, "run_id", observation.RunID, "request_id", visit.RequestID,
 		"person_id", visit.UserID, "subscribers", len(clients), "queued", queued, "dropped", dropped)
 	return nil
 }

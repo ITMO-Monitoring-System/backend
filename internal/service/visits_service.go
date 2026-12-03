@@ -19,15 +19,19 @@ func NewVisitService(repo postgres.LectureVisitRepository) *visitService {
 }
 
 func (v *visitService) AddUserVisitsLecture(ctx context.Context, visit domain.LectureVisit) (*ws.UserVisitsLectureResponse, error) {
-	user, err := v.repo.Add(ctx, visit)
-	if err != nil || user == nil {
+	observation, err := v.repo.Add(ctx, visit)
+	if err != nil {
 		return nil, err
 	}
 
+	user := observation.User
 	response := ws.UserVisitsLectureResponse{
-		LectureID:  visit.LectureID,
-		RunID:      visit.RunID,
-		ObservedAt: visit.Date,
+		AttendanceID: observation.AttendanceID,
+		Duplicate:    observation.Duplicate,
+		LectureID:    visit.LectureID,
+		RunID:        observation.RunID,
+		ObservedAt:   observation.ObservedAt,
+		LastSeenAt:   observation.LastSeenAt,
 		User: ws.UserResponse{
 			ISU:        user.ISU,
 			Name:       user.FirstName,

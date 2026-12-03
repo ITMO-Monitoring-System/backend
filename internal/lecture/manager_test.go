@@ -62,7 +62,7 @@ func TestStoppingEarlierRunKeepsResultsConsumerForNextRun(t *testing.T) {
 	manager := NewManager(nil, "configured", funcLookupLecture(7))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	manager.running[7] = resultConsumer{
+	manager.running[7] = &resultConsumer{
 		queue:  "results",
 		runs:   map[string]struct{}{"first": {}},
 		cancel: cancel,
@@ -95,7 +95,7 @@ func funcLookupLecture(id int64) lookupFunc {
 
 func (f lookupFunc) SetRunFinished(context.Context, int64, string, bool) error { return nil }
 
-func (f lookupFunc) ListUnfinishedRuns(context.Context) ([]domain.LectureRun, error) { return nil, nil }
+func (f lookupFunc) ListMonitoredRuns(context.Context) ([]domain.LectureRun, error) { return nil, nil }
 
 func (f lookupFunc) InterruptRun(context.Context, int64, string) error { return nil }
 
@@ -107,7 +107,7 @@ func (f finishedLookup) SetRunFinished(context.Context, int64, string, bool) err
 
 func TestDelayedStartDoesNotRestoreFinishedRun(t *testing.T) {
 	manager := NewManager(nil, "configured", finishedLookup{funcLookupLecture(7)})
-	manager.consume = func(context.Context, string, int64) { t.Error("finished run started a consumer") }
+	manager.consume = func(context.Context, string, int64, func(bool)) { t.Error("finished run started a consumer") }
 	response := httptest.NewRecorder()
 	manager.StartLecture(response, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(
 		`{"lecture_id":7,"queue":"results","run_id":"finished"}`)))
