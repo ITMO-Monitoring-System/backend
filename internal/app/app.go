@@ -73,7 +73,7 @@ func New(cfg *config.Config, db *pgxpool.Pool, jwtManager *jwt.JWTManager) *App 
 	authServ := service.NewAuthService(userRepo, jwtManager, sgRepo, consentRepo)
 
 	// handlers
-	userHandler := user.NewUserHandler(userServ)
+	userHandler := user.NewUserHandler(userServ, cfg.FaceUpload)
 	consentHandler := consent.NewConsentHandler(consentServ)
 	deptHandler := department.NewDepartmentHandler(deptServ)
 	groupHandler := group.NewGroupHandler(groupServ)

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"monitoring_backend/internal/auth"
+	"monitoring_backend/internal/config"
 	"monitoring_backend/internal/http/handlers/user"
 	"monitoring_backend/internal/http/router"
 	"monitoring_backend/internal/repository/postgres"
@@ -50,7 +51,7 @@ func TestAssignRoles(t *testing.T) {
 	repo := postgres.NewUserRepository(db)
 	handler := router.New(router.Dependencies{
 		JWTManager: jwt,
-		User:       user.NewUserHandler(service.NewUserService(repo, nil)),
+		User:       user.NewUserHandler(service.NewUserService(repo, nil), config.FaceUploadConfig{}),
 	})
 	admin, err := jwt.Generate("test-admin", "admin")
 	if err != nil {

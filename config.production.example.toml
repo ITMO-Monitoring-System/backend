@@ -23,3 +23,6 @@ ampq_url = "amqp://user:pass@rabbitmq:5672/"
 [jwt]
 secret = "replace-with-a-long-random-secret"
 ttl = "24h"
+
+[face_upload]
+max_photo_mib = 8

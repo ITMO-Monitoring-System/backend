@@ -4,12 +4,27 @@ import "time"
 
 // Config описывает все параметры приложения.
 type Config struct {
-	App      AppConfig      `toml:"app"`
-	HTTP     HTTPConfig     `toml:"http"`
-	Postgres PostgresConfig `toml:"postgres"`
-	Logger   LoggerConfig   `toml:"logger"`
-	Rabbit   RabbitConfig   `toml:"rabbit"`
-	JWT      JWTConfig      `toml:"jwt"`
+	App        AppConfig        `toml:"app"`
+	HTTP       HTTPConfig       `toml:"http"`
+	Postgres   PostgresConfig   `toml:"postgres"`
+	Logger     LoggerConfig     `toml:"logger"`
+	Rabbit     RabbitConfig     `toml:"rabbit"`
+	JWT        JWTConfig        `toml:"jwt"`
+	FaceUpload FaceUploadConfig `toml:"face_upload"`
+}
+
+// Keep three photos plus the multipart envelope below the gateway's 30 MiB limit.
+const MaxFacePhotoMiB = 8
+
+type FaceUploadConfig struct {
+	MaxPhotoMiB int `toml:"max_photo_mib"`
+}
+
+func (c FaceUploadConfig) PhotoLimitMiB() int {
+	if c.MaxPhotoMiB > 0 && c.MaxPhotoMiB <= MaxFacePhotoMiB {
+		return c.MaxPhotoMiB
+	}
+	return MaxFacePhotoMiB
 }
 
 type JWTConfig struct {

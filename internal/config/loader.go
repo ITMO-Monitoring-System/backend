@@ -17,6 +17,9 @@ func Load(path string) (*Config, error) {
 	if _, err := toml.DecodeFile(path, &cfg); err != nil {
 		return nil, fmt.Errorf("failed to parse config: %w", err)
 	}
+	if cfg.FaceUpload.MaxPhotoMiB < 0 || cfg.FaceUpload.MaxPhotoMiB > MaxFacePhotoMiB {
+		return nil, fmt.Errorf("face_upload.max_photo_mib must be between 0 and %d (0 uses the default)", MaxFacePhotoMiB)
+	}
 
 	return &cfg, nil
 }

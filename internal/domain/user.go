@@ -2,6 +2,7 @@ package domain
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -82,13 +83,13 @@ func embeddingServiceURL() string {
 	return defaultEmbeddingServiceURL
 }
 
-func (f *UserFaces) GenerateEmbeddings() error {
+func (f *UserFaces) GenerateEmbeddings(ctx context.Context) error {
 	var wg sync.WaitGroup
 	errChan := make(chan error, 3)
 
 	generate := func(vector *[]float32, photo []byte) {
 		defer wg.Done()
-		embedding, err := f.requestEmbedding(photo)
+		embedding, err := f.requestEmbedding(ctx, photo)
 		if err != nil {
 			log.Printf("ERROR: %v", err)
 			errChan <- err
@@ -124,8 +125,9 @@ func (f *UserFaces) GenerateEmbeddings() error {
 	return nil
 }
 
-func (f *UserFaces) requestEmbedding(photo []byte) ([]float32, error) {
-	req, err := http.NewRequest(
+func (f *UserFaces) requestEmbedding(ctx context.Context, photo []byte) ([]float32, error) {
+	req, err := http.NewRequestWithContext(
+		ctx,
 		http.MethodPost,
 		embeddingServiceURL(),
 		bytes.NewReader(photo),
@@ -166,6 +168,9 @@ func (f *UserFaces) requestEmbedding(photo []byte) ([]float32, error) {
 
 	if !result.Ok {
 		return nil, ErrFaceNotDetected
+	}
+	if len(result.Embedding) == 0 {
+		return nil, ErrEmbeddingServiceUnavailable
 	}
 
 	return result.Embedding, nil

@@ -80,6 +80,11 @@ func (s *userService) AddUserFaces(ctx context.Context, request http.AddUserFace
 	if !hasConsent {
 		return domain.ErrBiometricConsentRequired
 	}
+	if request.LeftFacePhoto == nil || request.RightFacePhoto == nil || request.CenterFacePhoto == nil {
+		if _, err := s.userRepo.GetFacesUpdatedAt(ctx, request.ISU); err != nil {
+			return err
+		}
+	}
 
 	user := domain.UserFaces{
 		User: domain.User{
@@ -90,7 +95,7 @@ func (s *userService) AddUserFaces(ctx context.Context, request http.AddUserFace
 		CenterFace: request.CenterFacePhoto,
 	}
 
-	err = user.GenerateEmbeddings()
+	err = user.GenerateEmbeddings(ctx)
 	if err != nil {
 		return err
 	}
