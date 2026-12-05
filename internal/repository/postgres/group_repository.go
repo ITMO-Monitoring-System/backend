@@ -6,6 +6,7 @@ import (
 	"monitoring_backend/internal/domain"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -113,4 +114,33 @@ func (r *groupRepository) CreateMany(ctx context.Context, departmentID int64, co
 func (r *groupRepository) Delete(ctx context.Context, code string) error {
 	_, err := r.db.Exec(ctx, `DELETE FROM universities_data.groups WHERE code = $1`, code)
 	return err
+}
+
+func (r *groupRepository) Update(ctx context.Context, currentCode string, updated domain.Group) (domain.Group, error) {
+	var group domain.Group
+	err := pgx.BeginFunc(ctx, r.db, func(tx pgx.Tx) error {
+		result, err := tx.Exec(ctx, `
+			UPDATE universities_data.groups
+			SET code = $2, department_id = $3
+			WHERE code = $1
+		`, currentCode, updated.Code, updated.DepartmentID)
+		if err != nil {
+			return err
+		}
+		if result.RowsAffected() == 0 {
+			return domain.ErrGroupNotFound
+		}
+		return tx.QueryRow(ctx, groupWithStudentCount+`WHERE g.code = $1`, updated.Code).
+			Scan(&group.Code, &group.DepartmentID, &group.StudentCount)
+	})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch {
+		case pgErr.Code == "23505" && pgErr.ConstraintName == "groups_pkey":
+			return domain.Group{}, domain.ErrGroupCodeTaken
+		case pgErr.Code == "23503" && pgErr.ConstraintName == "groups_department_id_fkey":
+			return domain.Group{}, domain.ErrorDepartmentNotFound
+		}
+	}
+	return group, err
 }

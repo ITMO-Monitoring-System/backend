@@ -19,6 +19,11 @@ type CreateGroupRequest struct {
 	DepartmentID int64  `json:"department_id"`
 }
 
+type UpdateGroupRequest struct {
+	Code         string `json:"code"`
+	DepartmentID int64  `json:"department_id"`
+}
+
 type BulkCreateGroupsRequest struct {
 	DepartmentID int64    `json:"department_id"`
 	Codes        []string `json:"codes"`
