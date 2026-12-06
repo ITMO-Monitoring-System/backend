@@ -12,3 +12,6 @@ sslmode = "disable"
 
 [rabbit]
 ampq_url = ""
+
+[face_upload]
+max_photo_mib = 5

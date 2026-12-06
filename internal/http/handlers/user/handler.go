@@ -4,9 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"log"
+	"monitoring_backend/internal/config"
 	"monitoring_backend/internal/domain"
 	httputil "monitoring_backend/internal/http/handlers"
 	"monitoring_backend/internal/http/middleware"
@@ -33,11 +32,13 @@ type UserService interface {
 
 type UserHandler struct {
 	userService UserService
+	maxPhotoMiB int
 }
 
-func NewUserHandler(userService UserService) *UserHandler {
+func NewUserHandler(userService UserService, upload config.FaceUploadConfig) *UserHandler {
 	return &UserHandler{
 		userService: userService,
+		maxPhotoMiB: upload.PhotoLimitMiB(),
 	}
 }
 
@@ -77,18 +78,18 @@ func (h *UserHandler) AddUser(w http.ResponseWriter, r *http.Request) {
 	response.WriteJSON(w, http.StatusCreated, "ok")
 }
 
-// UploadFaces godoc
+// UploadMyFaces godoc
 // @Summary      Загрузка фотографий лица студента
-// @Description  Загружает три фотографии (левая, правая, фронтальная) для авторизованного студента.
+// @Description  JPEG или PNG до 5 МиБ на файл по умолчанию. При первой загрузке нужны три ракурса, при замене можно передать один.
 // @Tags         users
 // @Accept       multipart/form-data
 // @Produce      json
-// @Param        left_face    formData  file                   true  "Фотография левой стороны лица"
-// @Param        right_face   formData  file                   true  "Фотография правой стороны лица"
-// @Param        center_face  formData  file                   true  "Фотография фронтальной стороны лица"
+// @Param        left_face    formData  file                   false "Фотография левой стороны лица"
+// @Param        right_face   formData  file                   false "Фотография правой стороны лица"
+// @Param        center_face  formData  file                   false "Фотография фронтальной стороны лица"
 // @Success      200          {string}  string                 "ok"
-// @Failure      400          {object}  response.ErrorResponse        "Некорректный запрос или отсутствуют файлы"
-// @Failure      500          {object}  response.ErrorResponse        "Ошибка сервиса при добавлении фотографий"
+// @Failure      413          {object}  response.ErrorResponse        "Превышен размер файла или запроса"
+// @Failure      415          {object}  response.ErrorResponse        "Неподдерживаемый формат фотографии"
 // @Security     BearerAuth
 // @Router       /api/user/upload/faces [post]
 func (h *UserHandler) UploadMyFaces(w http.ResponseWriter, r *http.Request) {
@@ -101,6 +102,19 @@ func (h *UserHandler) UploadMyFaces(w http.ResponseWriter, r *http.Request) {
 	h.uploadFacesForISU(w, r, isu)
 }
 
+// UploadFaces godoc
+// @Summary      Загрузка фотографий лица по ИСУ
+// @Description  Правила загрузки совпадают с /api/user/upload/faces. За другого пользователя может загрузить только администратор.
+// @Tags         users
+// @Accept       multipart/form-data
+// @Produce      json
+// @Param        isu path string true "ИСУ пользователя"
+// @Param        left_face formData file false "Фотография левой стороны лица"
+// @Param        right_face formData file false "Фотография правой стороны лица"
+// @Param        center_face formData file false "Фотография фронтальной стороны лица"
+// @Success      200 {string} string "ok"
+// @Security     BearerAuth
+// @Router       /api/user/upload/faces/{isu} [post]
 func (h *UserHandler) UploadFaces(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	isu := vars["isu"]
@@ -127,13 +141,36 @@ func (h *UserHandler) UploadFaces(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *UserHandler) uploadFacesForISU(w http.ResponseWriter, r *http.Request, isu string) {
-	request, err := parseAddUserFacesRequest(r, isu)
+	const multipartOverhead = 64 << 10
+	maxBodyBytes := 3*(int64(h.maxPhotoMiB)<<20) + multipartOverhead
+	if r.ContentLength > maxBodyBytes {
+		response.WriteError(w, http.StatusRequestEntityTooLarge, "Превышен общий размер фотографий.")
+		return
+	}
+	controller := http.NewResponseController(w)
+	started := time.Now()
+	// Photo uploads and embedding inference take longer than the ordinary API deadline.
+	_ = controller.SetReadDeadline(started.Add(faceUploadReadTimeout))
+	_ = controller.SetWriteDeadline(started.Add(faceUploadReadTimeout + faceUploadProcessingTimeout + 5*time.Second))
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	request, err := parseAddUserFacesRequest(r, isu, h.maxPhotoMiB)
 	if err != nil {
-		response.WriteError(w, http.StatusBadRequest, err.Error())
+		var sizeErr *http.MaxBytesError
+		var uploadErr *faceUploadError
+		switch {
+		case errors.As(err, &sizeErr):
+			response.WriteError(w, http.StatusRequestEntityTooLarge, "Превышен общий размер фотографий.")
+		case errors.As(err, &uploadErr):
+			response.WriteError(w, uploadErr.status, uploadErr.message)
+		default:
+			response.WriteError(w, http.StatusBadRequest, "Не удалось прочитать фотографии из запроса.")
+		}
 		return
 	}
 
-	if err := h.userService.AddUserFaces(r.Context(), request); err != nil {
+	ctx, cancel := context.WithTimeout(r.Context(), faceUploadProcessingTimeout)
+	defer cancel()
+	if err := h.userService.AddUserFaces(ctx, request); err != nil {
 		writeAddFacesError(w, err)
 		return
 	}
@@ -141,44 +178,14 @@ func (h *UserHandler) uploadFacesForISU(w http.ResponseWriter, r *http.Request, 
 	response.WriteJSON(w, http.StatusOK, "ok")
 }
 
-func parseAddUserFacesRequest(r *http.Request, isu string) (AddUserFacesRequest, error) {
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
-		return AddUserFacesRequest{}, fmt.Errorf("cannot parse multipart form: %w", err)
-	}
-
-	photos := [3]string{"left_face", "right_face", "center_face"}
-	photosBytes := make(map[string][]byte)
-
-	for _, key := range photos {
-		file, _, err := r.FormFile(key)
-		if err != nil {
-			return AddUserFacesRequest{}, fmt.Errorf("missing file: %s", key)
-		}
-
-		data, err := io.ReadAll(file)
-		_ = file.Close()
-		if err != nil {
-			return AddUserFacesRequest{}, fmt.Errorf("cannot read file: %s", key)
-		}
-
-		photosBytes[key] = data
-
-	}
-
-	return AddUserFacesRequest{
-		ISU:             isu,
-		LeftFacePhoto:   photosBytes["left_face"],
-		RightFacePhoto:  photosBytes["right_face"],
-		CenterFacePhoto: photosBytes["center_face"],
-	}, nil
-}
-
 func writeAddFacesError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, domain.ErrFaceImageNotFound):
+		response.WriteError(w, http.StatusBadRequest, "Для первой загрузки выберите все три фотографии.")
 	case errors.Is(err, domain.ErrBiometricConsentRequired):
 		response.WriteError(w, http.StatusForbidden, "нет действующего согласия на обработку биометрических персональных данных")
 		return
-	case errors.Is(err, domain.ErrEmbeddingServiceUnavailable):
+	case errors.Is(err, domain.ErrEmbeddingServiceUnavailable), errors.Is(err, context.DeadlineExceeded):
 		response.WriteError(w, http.StatusServiceUnavailable, "embedding service unavailable")
 		return
 	case errors.Is(err, domain.ErrFaceNotDetected):
@@ -377,7 +384,7 @@ func (h *UserHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 
 // GetMyFacesMeta godoc
 // @Summary      Метаданные загруженных фото лица
-// @Description  Возвращает признак наличия фото и дату последнего обновления.
+// @Description  Возвращает признак наличия фото, дату последнего обновления и лимит на размер фотографии в МиБ.
 // @Tags         users
 // @Produce      json
 // @Param Authorization header string true "Bearer <JWT>"
@@ -397,6 +404,7 @@ func (h *UserHandler) GetMyFacesMeta(w http.ResponseWriter, r *http.Request) {
 		response.WriteError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	meta.MaxPhotoMiB = h.maxPhotoMiB
 	response.WriteJSON(w, http.StatusOK, meta)
 }
 

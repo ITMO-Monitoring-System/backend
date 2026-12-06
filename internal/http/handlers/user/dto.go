@@ -54,9 +54,10 @@ type ListUsersResponse struct {
 }
 
 type FacesMetaResponse struct {
-	HasFaces  bool     `json:"has_faces"`
-	UpdatedAt *string  `json:"updated_at,omitempty"`
-	Slots     []string `json:"slots,omitempty"`
+	MaxPhotoMiB int      `json:"max_photo_mib"`
+	HasFaces    bool     `json:"has_faces"`
+	UpdatedAt   *string  `json:"updated_at,omitempty"`
+	Slots       []string `json:"slots,omitempty"`
 }
 
 type UpdateProfileRequest struct {

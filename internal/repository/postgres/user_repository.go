@@ -90,23 +90,8 @@ func (u *userRepository) CreateWithAccess(ctx context.Context, user domain.User,
 	return tx.Commit(ctx)
 }
 
-func (u *userRepository) AddFaceEmbeddings(ctx context.Context, user *domain.UserFaces) (err error) {
-	tx, err := u.db.Begin(ctx)
-	if err != nil {
-		return err
-	}
-
-	defer func() {
-		if p := recover(); p != nil {
-			_ = tx.Rollback(ctx)
-		} else if err != nil {
-			_ = tx.Rollback(ctx)
-		} else {
-			err = tx.Commit(ctx)
-		}
-	}()
-
-	const insertQuery = `
+func (u *userRepository) AddFaceEmbeddings(ctx context.Context, user *domain.UserFaces) error {
+	const upsertAll = `
 		INSERT INTO cores.face_images (student_id,
 			left_face, left_face_embedding,
 			right_face, right_face_embedding,
@@ -121,21 +106,51 @@ func (u *userRepository) AddFaceEmbeddings(ctx context.Context, user *domain.Use
 			full_face            = EXCLUDED.full_face,
 			full_face_embedding  = EXCLUDED.full_face_embedding,
 			updated_at           = now();
- `
+	`
+	const replaceSelected = `
+		UPDATE cores.face_images SET
+			left_face = COALESCE($2, left_face),
+			left_face_embedding = COALESCE($3, left_face_embedding),
+			right_face = COALESCE($4, right_face),
+			right_face_embedding = COALESCE($5, right_face_embedding),
+			full_face = COALESCE($6, full_face),
+			full_face_embedding = COALESCE($7, full_face_embedding),
+			updated_at = now()
+		WHERE student_id = $1
+	`
+	return pgx.BeginFunc(ctx, u.db, func(tx pgx.Tx) error {
+		// Revocation updates these rows before deleting images. Hold the lock
+		// through the write so uploads cannot restore photos after revocation.
+		var consentID int64
+		err := tx.QueryRow(ctx, `
+			SELECT id FROM cores.user_consents
+			WHERE isu = $1 AND consent_type = $2 AND revoked_at IS NULL
+			ORDER BY id LIMIT 1 FOR SHARE
+		`, user.User.ISU, domain.ConsentBiometric).Scan(&consentID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.ErrBiometricConsentRequired
+		}
+		if err != nil {
+			return err
+		}
 
-	_, err = tx.Exec(ctx, insertQuery,
-		&user.User.ISU,
-		&user.LeftFace,
-		&user.LeftFaceEmbedding,
-		&user.RightFace,
-		&user.RightFaceEmbedding,
-		&user.CenterFace,
-		&user.CenterFaceEmbedding)
-	if err != nil {
-		return err
-	}
-
-	return nil
+		query := upsertAll
+		if user.LeftFace == nil || user.RightFace == nil || user.CenterFace == nil {
+			query = replaceSelected
+		}
+		result, err := tx.Exec(ctx, query, user.User.ISU,
+			user.LeftFace, user.LeftFaceEmbedding,
+			user.RightFace, user.RightFaceEmbedding,
+			user.CenterFace, user.CenterFaceEmbedding,
+		)
+		if err != nil {
+			return err
+		}
+		if result.RowsAffected() == 0 {
+			return domain.ErrFaceImageNotFound
+		}
+		return nil
+	})
 }
 
 func (u *userRepository) GetByISU(ctx context.Context, isu string) (*domain.User, error) {

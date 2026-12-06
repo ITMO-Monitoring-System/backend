@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"monitoring_backend/internal/auth"
+	"monitoring_backend/internal/config"
 	"monitoring_backend/internal/http/handlers/user"
 	"monitoring_backend/internal/http/router"
 	"monitoring_backend/internal/repository/postgres"
@@ -56,7 +57,7 @@ func TestUpdateProfilePatronymic(t *testing.T) {
 	}
 	handler := router.New(router.Dependencies{
 		JWTManager: jwt,
-		User:       user.NewUserHandler(service.NewUserService(postgres.NewUserRepository(db), nil)),
+		User:       user.NewUserHandler(service.NewUserService(postgres.NewUserRepository(db), nil), config.FaceUploadConfig{}),
 	})
 	for _, tc := range []struct {
 		name       string
