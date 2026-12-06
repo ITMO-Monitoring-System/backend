@@ -25,4 +25,4 @@ secret = "replace-with-a-long-random-secret"
 ttl = "24h"
 
 [face_upload]
-max_photo_mib = 8
+max_photo_mib = 5

@@ -14,7 +14,7 @@ type Config struct {
 }
 
 // Keep three photos plus the multipart envelope below the gateway's 30 MiB limit.
-const MaxFacePhotoMiB = 8
+const MaxFacePhotoMiB = 5
 
 type FaceUploadConfig struct {
 	MaxPhotoMiB int `toml:"max_photo_mib"`

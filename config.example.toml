@@ -14,4 +14,4 @@ sslmode = "disable"
 ampq_url = ""
 
 [face_upload]
-max_photo_mib = 8
+max_photo_mib = 5

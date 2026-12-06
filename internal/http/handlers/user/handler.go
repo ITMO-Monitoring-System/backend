@@ -80,7 +80,7 @@ func (h *UserHandler) AddUser(w http.ResponseWriter, r *http.Request) {
 
 // UploadMyFaces godoc
 // @Summary      Загрузка фотографий лица студента
-// @Description  JPEG или PNG до 8 МиБ на файл по умолчанию. При первой загрузке нужны три ракурса, при замене можно передать один.
+// @Description  JPEG или PNG до 5 МиБ на файл по умолчанию. При первой загрузке нужны три ракурса, при замене можно передать один.
 // @Tags         users
 // @Accept       multipart/form-data
 // @Produce      json
