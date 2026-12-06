@@ -12,11 +12,18 @@ type GroupResponse struct {
 	Code         string `json:"code"`
 	DepartmentID int64  `json:"department_id"`
 	StudentCount int64  `json:"student_count"`
+	Revision     int64  `json:"revision"`
 }
 
 type CreateGroupRequest struct {
 	Code         string `json:"code"`
 	DepartmentID int64  `json:"department_id"`
+}
+
+type UpdateGroupRequest struct {
+	Code             string `json:"code"`
+	DepartmentID     int64  `json:"department_id"`
+	ExpectedRevision int64  `json:"expected_revision"`
 }
 
 type BulkCreateGroupsRequest struct {

@@ -91,6 +91,7 @@ func New(d Dependencies) *mux.Router {
 	api.Handle("/groups", jwtMW(http.HandlerFunc(d.Group.Create))).Methods(http.MethodPost)
 	api.Handle("/groups/bulk", jwtMW(http.HandlerFunc(d.Group.BulkCreate))).Methods(http.MethodPost)
 	api.HandleFunc("/groups/{code}", d.Group.GetByCode).Methods("GET")
+	api.Handle("/groups/{code}", adminOnly(d.Group.Update)).Methods(http.MethodPut)
 	api.Handle("/groups/{code}", adminOnly(d.Group.Delete)).Methods("DELETE")
 
 	api.Handle("/students/{isu}/group", adminOnly(d.StudentGroup.SetUserGroup)).Methods("PUT")

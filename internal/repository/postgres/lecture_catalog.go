@@ -34,6 +34,13 @@ func (r *lectureRepository) SaveSchedule(ctx context.Context, schedule domain.Le
 	var result domain.LectureCatalogItem
 	// After waiting on a room lock, the overlap check must see the other booking's commit.
 	err := pgx.BeginTxFunc(ctx, r.db, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		// Use the same group-before-lecture lock order as group edits.
+		if _, err := tx.Exec(ctx, `
+			SELECT code FROM universities_data.groups
+			WHERE code = ANY($1::text[]) ORDER BY code FOR KEY SHARE
+		`, schedule.GroupIDs); err != nil {
+			return err
+		}
 		id := schedule.ID
 		settings := lectureSettings{duration: domain.DefaultLectureDurationMinutes}
 		if id != 0 {

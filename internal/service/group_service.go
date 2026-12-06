@@ -118,10 +118,32 @@ func (s *GroupService) Delete(ctx context.Context, code string) error {
 	return s.repo.Delete(ctx, code)
 }
 
+func (s *GroupService) Update(ctx context.Context, currentCode string, req groupdto.UpdateGroupRequest) (groupdto.GroupResponse, error) {
+	if req.ExpectedRevision <= 0 {
+		return groupdto.GroupResponse{}, fmt.Errorf("%w: обновите список и снова откройте группу", domain.ErrInvalidInput)
+	}
+	if req.DepartmentID <= 0 {
+		return groupdto.GroupResponse{}, fmt.Errorf("%w: выберите направление", domain.ErrInvalidInput)
+	}
+	// An unchanged code can belong to a group created before code validation was added.
+	if req.Code != currentCode {
+		req.Code = strings.TrimSpace(req.Code)
+		if reason := groupCodeProblem(req.Code); reason != "" {
+			return groupdto.GroupResponse{}, fmt.Errorf("%w: %s", domain.ErrInvalidInput, reason)
+		}
+	}
+	updated, err := s.repo.Update(ctx, currentCode, domain.Group{Code: req.Code, DepartmentID: req.DepartmentID}, req.ExpectedRevision)
+	if err != nil {
+		return groupdto.GroupResponse{}, err
+	}
+	return mapGroup(updated), nil
+}
+
 func mapGroup(g domain.Group) groupdto.GroupResponse {
 	return groupdto.GroupResponse{
 		Code:         g.Code,
 		DepartmentID: g.DepartmentID,
 		StudentCount: g.StudentCount,
+		Revision:     g.Revision,
 	}
 }

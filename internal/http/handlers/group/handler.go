@@ -21,6 +21,7 @@ type GroupService interface {
 	ListByDepartment(ctx context.Context, req ListGroupsByDepartmentRequest) ([]GroupResponse, error)
 	Create(ctx context.Context, req CreateGroupRequest) (GroupResponse, error)
 	BulkCreate(ctx context.Context, req BulkCreateGroupsRequest) (BulkCreateGroupsResult, error)
+	Update(ctx context.Context, code string, req UpdateGroupRequest) (GroupResponse, error)
 	Delete(ctx context.Context, code string) error
 }
 
@@ -167,6 +168,60 @@ func (h *GroupHandler) BulkCreate(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		slog.ErrorContext(r.Context(), "bulk group creation failed", "department_id", req.DepartmentID, "error", err)
 		response.WriteError(w, http.StatusInternalServerError, "Не удалось создать группы.")
+	default:
+		response.WriteJSON(w, http.StatusOK, resp)
+	}
+}
+
+// UpdateGroup godoc
+// @Summary      Обновить код и направление группы
+// @Tags         groups
+// @Accept       json
+// @Produce      json
+// @Param        code path string true "Текущий код группы"
+// @Param        request body UpdateGroupRequest true "Новый код и направление группы"
+// @Success      200 {object} GroupResponse
+// @Failure      409 {object} response.ErrorResponse "Группа изменилась или код уже занят"
+// @Security     BearerAuth
+// @Router       /api/groups/{code} [put]
+func (h *GroupHandler) Update(w http.ResponseWriter, r *http.Request) {
+	code, err := httputil.PathString("code", mux.Vars(r))
+	if err != nil {
+		response.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<10))
+	var sizeErr *http.MaxBytesError
+	if errors.As(err, &sizeErr) {
+		response.WriteError(w, http.StatusRequestEntityTooLarge, "Запрос слишком большой.")
+		return
+	}
+	var req UpdateGroupRequest
+	if err != nil || json.Unmarshal(body, &req) != nil {
+		response.WriteError(w, http.StatusBadRequest, "Не удалось прочитать данные группы.")
+		return
+	}
+	resp, err := h.service.Update(r.Context(), code, req)
+	switch {
+	case errors.Is(err, domain.ErrGroupCodeTaken):
+		response.WriteError(w, http.StatusConflict, "Группа с таким кодом уже существует.")
+	case errors.Is(err, domain.ErrGroupChanged):
+		response.WriteJSON(w, http.StatusConflict, map[string]string{
+			"code":  "group_changed",
+			"error": err.Error(),
+		})
+	case errors.Is(err, domain.ErrGroupNotFound):
+		response.WriteJSON(w, http.StatusNotFound, map[string]string{
+			"code":  "group_not_found",
+			"error": "Группа не найдена.",
+		})
+	case errors.Is(err, domain.ErrorDepartmentNotFound):
+		response.WriteError(w, http.StatusNotFound, "Направление не найдено.")
+	case errors.Is(err, domain.ErrInvalidInput):
+		httputil.WriteServiceError(w, err)
+	case err != nil:
+		slog.ErrorContext(r.Context(), "group update failed", "error", err)
+		response.WriteError(w, http.StatusInternalServerError, "Не удалось сохранить группу.")
 	default:
 		response.WriteJSON(w, http.StatusOK, resp)
 	}

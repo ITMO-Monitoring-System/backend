@@ -17,6 +17,7 @@ type DepartmentRepository interface {
 }
 
 type GroupRepository interface {
+	Update(ctx context.Context, currentCode string, group domain.Group, expectedRevision int64) (domain.Group, error)
 	GetByCode(ctx context.Context, code string) (domain.Group, error)
 	ListByDepartment(ctx context.Context, departmentID int64) ([]domain.Group, error)
 	Create(ctx context.Context, g domain.Group) (domain.Group, error)
