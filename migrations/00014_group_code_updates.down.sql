@@ -1,5 +1,7 @@
 BEGIN;
 
+ALTER TABLE universities_data.groups DROP COLUMN revision;
+
 ALTER TABLE universities_data.students_groups
     DROP CONSTRAINT students_groups_group_code_fkey,
     ADD CONSTRAINT students_groups_group_code_fkey

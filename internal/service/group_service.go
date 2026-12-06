@@ -119,6 +119,9 @@ func (s *GroupService) Delete(ctx context.Context, code string) error {
 }
 
 func (s *GroupService) Update(ctx context.Context, currentCode string, req groupdto.UpdateGroupRequest) (groupdto.GroupResponse, error) {
+	if req.ExpectedRevision <= 0 {
+		return groupdto.GroupResponse{}, fmt.Errorf("%w: обновите список и снова откройте группу", domain.ErrInvalidInput)
+	}
 	if req.DepartmentID <= 0 {
 		return groupdto.GroupResponse{}, fmt.Errorf("%w: выберите направление", domain.ErrInvalidInput)
 	}
@@ -129,7 +132,7 @@ func (s *GroupService) Update(ctx context.Context, currentCode string, req group
 			return groupdto.GroupResponse{}, fmt.Errorf("%w: %s", domain.ErrInvalidInput, reason)
 		}
 	}
-	updated, err := s.repo.Update(ctx, currentCode, domain.Group{Code: req.Code, DepartmentID: req.DepartmentID})
+	updated, err := s.repo.Update(ctx, currentCode, domain.Group{Code: req.Code, DepartmentID: req.DepartmentID}, req.ExpectedRevision)
 	if err != nil {
 		return groupdto.GroupResponse{}, err
 	}
@@ -141,5 +144,6 @@ func mapGroup(g domain.Group) groupdto.GroupResponse {
 		Code:         g.Code,
 		DepartmentID: g.DepartmentID,
 		StudentCount: g.StudentCount,
+		Revision:     g.Revision,
 	}
 }

@@ -181,7 +181,7 @@ func (h *GroupHandler) BulkCreate(w http.ResponseWriter, r *http.Request) {
 // @Param        code path string true "Текущий код группы"
 // @Param        request body UpdateGroupRequest true "Новый код и направление группы"
 // @Success      200 {object} GroupResponse
-// @Failure      409 {object} response.ErrorResponse "Группа с таким кодом уже существует"
+// @Failure      409 {object} response.ErrorResponse "Группа изменилась или код уже занят"
 // @Security     BearerAuth
 // @Router       /api/groups/{code} [put]
 func (h *GroupHandler) Update(w http.ResponseWriter, r *http.Request) {
@@ -205,8 +205,16 @@ func (h *GroupHandler) Update(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, domain.ErrGroupCodeTaken):
 		response.WriteError(w, http.StatusConflict, "Группа с таким кодом уже существует.")
+	case errors.Is(err, domain.ErrGroupChanged):
+		response.WriteJSON(w, http.StatusConflict, map[string]string{
+			"code":  "group_changed",
+			"error": err.Error(),
+		})
 	case errors.Is(err, domain.ErrGroupNotFound):
-		response.WriteError(w, http.StatusNotFound, "Группа не найдена.")
+		response.WriteJSON(w, http.StatusNotFound, map[string]string{
+			"code":  "group_not_found",
+			"error": "Группа не найдена.",
+		})
 	case errors.Is(err, domain.ErrorDepartmentNotFound):
 		response.WriteError(w, http.StatusNotFound, "Направление не найдено.")
 	case errors.Is(err, domain.ErrInvalidInput):
