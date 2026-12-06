@@ -37,20 +37,42 @@ type GetUserRolesResponse struct {
 }
 
 type UserResponse struct {
-	ISU       string   `json:"isu"`
-	FirstName string   `json:"first_name"`
-	LastName  string   `json:"last_name"`
-	Roles     []string `json:"roles"`
+	ISU        string   `json:"isu"`
+	FirstName  string   `json:"first_name"`
+	LastName   string   `json:"last_name"`
+	Patronymic *string  `json:"patronymic,omitempty"`
+	GroupCode  *string  `json:"group_code,omitempty"`
+	Roles      []string `json:"roles"`
 }
 
 type ListUsersRequest struct {
-	Limit  int    `json:"limit"`
-	Offset int    `json:"offset"`
-	Role   string `json:"role"`
+	Limit        int
+	Offset       int
+	Role         string
+	DepartmentID *int64
+	GroupCode    string
+	// SortBy is one of "isu", "first_name", "last_name" (default "last_name").
+	SortBy   string
+	SortDesc bool
 }
 
 type ListUsersResponse struct {
 	Users []UserResponse `json:"users"`
+	Total int            `json:"total"`
+}
+
+type BulkDeleteUsersRequest struct {
+	Isus []string `json:"isus"`
+}
+
+type BulkUserSkipped struct {
+	ISU    string `json:"isu"`
+	Reason string `json:"reason"`
+}
+
+type BulkDeleteUsersResult struct {
+	Deleted []string          `json:"deleted"`
+	Skipped []BulkUserSkipped `json:"skipped"`
 }
 
 type FacesMetaResponse struct {

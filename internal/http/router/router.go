@@ -135,6 +135,7 @@ func New(d Dependencies) *mux.Router {
 	usersAdminGroup := api.PathPrefix("/users").Subrouter()
 	usersAdminGroup.Use(jwtMW)
 	usersAdminGroup.HandleFunc("", d.User.ListUsers).Methods(http.MethodGet)
+	usersAdminGroup.HandleFunc("", d.User.BulkDeleteUsers).Methods(http.MethodDelete)
 	usersAdminGroup.HandleFunc("/{isu}", d.User.DeleteUser).Methods(http.MethodDelete)
 
 	// cores

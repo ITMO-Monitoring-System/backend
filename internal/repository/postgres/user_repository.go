@@ -268,50 +268,65 @@ func (u *userRepository) Delete(ctx context.Context, isu string) error {
 	return tx.Commit(ctx)
 }
 
-func (u *userRepository) List(ctx context.Context, limit, offset int, role string) ([]domain.User, error) {
-	var query string
-	var args []any
+// userListSortColumns whitelists the columns List can sort by, so a caller
+// mistake (or an unvalidated value slipping through) can't be interpolated
+// into the query as arbitrary SQL.
+var userListSortColumns = map[string]string{
+	"isu":        "u.isu",
+	"first_name": "u.first_name",
+	"last_name":  "u.last_name",
+}
 
-	if role != "" {
-		query = `
-			SELECT u.isu, u.first_name, u.last_name, u.patronymic,
-			       COALESCE(array_agg(r2.role) FILTER (WHERE r2.role IS NOT NULL), ARRAY[]::text[]) AS roles
-			FROM cores.users u
-			JOIN cores.users_roles r ON r.isu = u.isu AND r.role = $1
-			LEFT JOIN cores.users_roles r2 ON r2.isu = u.isu
-			GROUP BY u.isu, u.first_name, u.last_name, u.patronymic
-			ORDER BY u.last_name NULLS LAST, u.first_name NULLS LAST, u.patronymic NULLS LAST, u.isu
-			LIMIT $2 OFFSET $3
-		`
-		args = []any{role, limit, offset}
-	} else {
-		query = `
-			SELECT u.isu, u.first_name, u.last_name, u.patronymic,
-			       COALESCE(array_agg(r.role) FILTER (WHERE r.role IS NOT NULL), ARRAY[]::text[]) AS roles
-			FROM cores.users u
-			LEFT JOIN cores.users_roles r ON r.isu = u.isu
-			GROUP BY u.isu, u.first_name, u.last_name, u.patronymic
-			ORDER BY u.last_name NULLS LAST, u.first_name NULLS LAST, u.patronymic NULLS LAST, u.isu
-			LIMIT $1 OFFSET $2
-		`
-		args = []any{limit, offset}
+func (u *userRepository) List(ctx context.Context, filter UserListFilter) ([]domain.User, int, error) {
+	sortColumn, ok := userListSortColumns[filter.SortBy]
+	if !ok {
+		sortColumn = userListSortColumns["last_name"]
+	}
+	direction := "ASC"
+	if filter.SortDesc {
+		direction = "DESC"
 	}
 
-	rows, err := u.db.Query(ctx, query, args...)
+	// sg/g (student's group and its department) are joined directly in the
+	// WHERE clause rather than through the role's filter/aggregate split
+	// below, because students_groups.user_id is a primary key: at most one
+	// row per user, so filtering on it can't drop roles from the aggregate.
+	query := fmt.Sprintf(`
+		SELECT u.isu, u.first_name, u.last_name, u.patronymic, sg.group_code,
+		       COALESCE(array_agg(r.role) FILTER (WHERE r.role IS NOT NULL), ARRAY[]::text[]) AS roles,
+		       count(*) OVER() AS total
+		FROM cores.users u
+		LEFT JOIN cores.users_roles r ON r.isu = u.isu
+		LEFT JOIN universities_data.students_groups sg ON sg.user_id = u.isu
+		LEFT JOIN universities_data.groups g ON g.code = sg.group_code
+		WHERE
+			($1 = '' OR EXISTS (SELECT 1 FROM cores.users_roles rf WHERE rf.isu = u.isu AND rf.role = $1))
+			AND ($2 = '' OR sg.group_code = $2)
+			AND ($3::bigint IS NULL OR g.department_id = $3)
+		GROUP BY u.isu, u.first_name, u.last_name, u.patronymic, sg.group_code
+		ORDER BY %s %s NULLS LAST, u.isu
+		LIMIT $4 OFFSET $5
+	`, sortColumn, direction)
+
+	rows, err := u.db.Query(ctx, query, filter.Role, filter.GroupCode, filter.DepartmentID, filter.Limit, filter.Offset)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 
 	var users []domain.User
+	total := 0
 	for rows.Next() {
 		var usr domain.User
-		if err := rows.Scan(&usr.ISU, &usr.FirstName, &usr.LastName, &usr.Patronymic, &usr.Roles); err != nil {
-			return nil, err
+		if err := rows.Scan(&usr.ISU, &usr.FirstName, &usr.LastName, &usr.Patronymic, &usr.GroupCode, &usr.Roles, &total); err != nil {
+			return nil, 0, err
 		}
 		users = append(users, usr)
 	}
-	return users, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return users, total, nil
 }
 
 func (u *userRepository) SetPassword(ctx context.Context, isu, password string) error {

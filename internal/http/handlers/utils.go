@@ -63,6 +63,20 @@ func QueryInt(r *http.Request, key string, def int) (int, error) {
 	return v, nil
 }
 
+// QueryInt64Ptr parses an optional int64 query parameter, returning nil
+// when it is absent so callers can tell "not provided" apart from 0.
+func QueryInt64Ptr(r *http.Request, key string) (*int64, error) {
+	raw := strings.TrimSpace(r.URL.Query().Get(key))
+	if raw == "" {
+		return nil, nil
+	}
+	v, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("invalid query param %s", key)
+	}
+	return &v, nil
+}
+
 func QueryTimeRFC3339(r *http.Request, key string) (time.Time, error) {
 	raw := r.URL.Query().Get(key)
 	if raw == "" {

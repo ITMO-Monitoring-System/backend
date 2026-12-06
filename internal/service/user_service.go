@@ -151,13 +151,43 @@ func (s *userService) AddUserRoles(ctx context.Context, isu string, roles []stri
 	return normalized, nil
 }
 
-func (s *userService) ListUsers(ctx context.Context, limit, offset int, role string) ([]http.UserResponse, error) {
+const maxUsersPageLimit = 200
+const maxBulkDeleteUsers = 200
+
+func (s *userService) ListUsers(ctx context.Context, req http.ListUsersRequest) (http.ListUsersResponse, error) {
+	limit := req.Limit
 	if limit <= 0 {
 		limit = 50
 	}
-	users, err := s.userRepo.List(ctx, limit, offset, role)
+	if limit > maxUsersPageLimit {
+		limit = maxUsersPageLimit
+	}
+	offset := req.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	sortBy := strings.TrimSpace(req.SortBy)
+	if sortBy == "" {
+		sortBy = "last_name"
+	}
+	if sortBy != "isu" && sortBy != "first_name" && sortBy != "last_name" {
+		return http.ListUsersResponse{}, fmt.Errorf("%w: неизвестное поле сортировки %q", domain.ErrInvalidInput, sortBy)
+	}
+
+	filter := postgres.UserListFilter{
+		Role:         strings.TrimSpace(req.Role),
+		DepartmentID: req.DepartmentID,
+		GroupCode:    strings.TrimSpace(req.GroupCode),
+		Limit:        limit,
+		Offset:       offset,
+		SortBy:       sortBy,
+		SortDesc:     req.SortDesc,
+	}
+
+	users, total, err := s.userRepo.List(ctx, filter)
 	if err != nil {
-		return nil, err
+		return http.ListUsersResponse{}, err
 	}
 	out := make([]http.UserResponse, 0, len(users))
 	for _, u := range users {
@@ -166,13 +196,15 @@ func (s *userService) ListUsers(ctx context.Context, limit, offset int, role str
 			roles = []string{}
 		}
 		out = append(out, http.UserResponse{
-			ISU:       u.ISU,
-			FirstName: u.FirstName,
-			LastName:  u.LastName,
-			Roles:     roles,
+			ISU:        u.ISU,
+			FirstName:  u.FirstName,
+			LastName:   u.LastName,
+			Patronymic: u.Patronymic,
+			GroupCode:  u.GroupCode,
+			Roles:      roles,
 		})
 	}
-	return out, nil
+	return http.ListUsersResponse{Users: out, Total: total}, nil
 }
 
 func (s *userService) DeleteUser(ctx context.Context, isu string) error {
@@ -181,6 +213,42 @@ func (s *userService) DeleteUser(ctx context.Context, isu string) error {
 		return fmt.Errorf("isu is empty")
 	}
 	return s.userRepo.Delete(ctx, isu)
+}
+
+// BulkDeleteUsers deletes each ISU independently and reports which ones were
+// removed and which were skipped (and why), instead of failing the whole
+// batch over one bad or already-gone ISU.
+func (s *userService) BulkDeleteUsers(ctx context.Context, isus []string) (http.BulkDeleteUsersResult, error) {
+	if len(isus) > maxBulkDeleteUsers {
+		return http.BulkDeleteUsersResult{}, fmt.Errorf("%w: можно удалить не больше %d пользователей за раз", domain.ErrInvalidInput, maxBulkDeleteUsers)
+	}
+
+	result := http.BulkDeleteUsersResult{
+		Deleted: make([]string, 0, len(isus)),
+		Skipped: make([]http.BulkUserSkipped, 0),
+	}
+	seen := make(map[string]bool, len(isus))
+	for _, raw := range isus {
+		isu := strings.TrimSpace(raw)
+		if isu == "" || seen[isu] {
+			continue
+		}
+		seen[isu] = true
+
+		if err := s.userRepo.Delete(ctx, isu); err != nil {
+			reason := err.Error()
+			switch {
+			case errors.Is(err, domain.ErrUserNotFound):
+				reason = "пользователь не найден"
+			case errors.Is(err, domain.ErrUserHasLectures):
+				reason = "преподаватель с лекциями — переназначьте или удалите их сначала"
+			}
+			result.Skipped = append(result.Skipped, http.BulkUserSkipped{ISU: isu, Reason: reason})
+			continue
+		}
+		result.Deleted = append(result.Deleted, isu)
+	}
+	return result, nil
 }
 
 func (s *userService) GetUserFace(ctx context.Context, isu string, slot domain.FaceSlot) ([]byte, time.Time, error) {

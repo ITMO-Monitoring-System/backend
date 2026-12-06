@@ -23,8 +23,9 @@ type UserService interface {
 	AddUserFaces(ctx context.Context, request AddUserFacesRequest) error
 	AddUserRoles(ctx context.Context, isu string, roles []string) ([]string, error)
 	GetUserRoles(ctx context.Context, isu string) ([]string, error)
-	ListUsers(ctx context.Context, limit, offset int, role string) ([]UserResponse, error)
+	ListUsers(ctx context.Context, req ListUsersRequest) (ListUsersResponse, error)
 	DeleteUser(ctx context.Context, isu string) error
+	BulkDeleteUsers(ctx context.Context, isus []string) (BulkDeleteUsersResult, error)
 	GetUserFace(ctx context.Context, isu string, slot domain.FaceSlot) ([]byte, time.Time, error)
 	GetUserFacesMeta(ctx context.Context, isu string) (FacesMetaResponse, error)
 	UpdateProfile(ctx context.Context, isu string, request UpdateProfileRequest) (ProfileResponse, error)
@@ -302,14 +303,18 @@ func (h *UserHandler) GetRoles(w http.ResponseWriter, r *http.Request) {
 
 // ListUsers godoc
 // @Summary      Список пользователей
-// @Description  Возвращает список пользователей с пагинацией. Опциональный фильтр по роли.
+// @Description  Возвращает список пользователей в виде таблицы: пагинация, фильтры по роли/направлению/группе, сортировка.
 // @Tags         users
 // @Produce      json
 // @Param Authorization header string true "Bearer <JWT>"
-// @Param        limit  query int    false "Кол-во записей (default 50)"
-// @Param        offset query int    false "Смещение (default 0)"
-// @Param        role   query string false "Фильтр по роли (admin, teacher, student)"
+// @Param        limit         query int    false "Кол-во записей (default 50, max 200)"
+// @Param        offset        query int    false "Смещение (default 0)"
+// @Param        role          query string false "Фильтр по роли (admin, teacher, student)"
+// @Param        department_id query int    false "Фильтр по направлению студента"
+// @Param        group_code    query string false "Фильтр по группе студента"
+// @Param        sort          query string false "Поле сортировки: isu, first_name, last_name (default last_name); префикс '-' для убывания"
 // @Success      200 {object} user.ListUsersResponse
+// @Failure      400 {object} response.ErrorResponse "Некорректные параметры"
 // @Failure      403 {object} response.ErrorResponse "Нет прав"
 // @Failure      500 {object} response.ErrorResponse "Внутренняя ошибка"
 // @Security     BearerAuth
@@ -323,21 +328,80 @@ func (h *UserHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 
 	limit, err := httputil.QueryInt(r, "limit", 50)
 	if err != nil {
-		limit = 50
+		response.WriteError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	offset, err := httputil.QueryInt(r, "offset", 0)
 	if err != nil {
-		offset = 0
+		response.WriteError(w, http.StatusBadRequest, err.Error())
+		return
 	}
-	filterRole := strings.TrimSpace(r.URL.Query().Get("role"))
-
-	users, err := h.userService.ListUsers(r.Context(), limit, offset, filterRole)
+	departmentID, err := httputil.QueryInt64Ptr(r, "department_id")
 	if err != nil {
-		response.WriteError(w, http.StatusInternalServerError, err.Error())
+		response.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	response.WriteJSON(w, http.StatusOK, ListUsersResponse{Users: users})
+	sortBy := strings.TrimSpace(r.URL.Query().Get("sort"))
+	sortDesc := strings.HasPrefix(sortBy, "-")
+	sortBy = strings.TrimPrefix(sortBy, "-")
+
+	req := ListUsersRequest{
+		Limit:        limit,
+		Offset:       offset,
+		Role:         strings.TrimSpace(r.URL.Query().Get("role")),
+		DepartmentID: departmentID,
+		GroupCode:    strings.TrimSpace(r.URL.Query().Get("group_code")),
+		SortBy:       sortBy,
+		SortDesc:     sortDesc,
+	}
+
+	resp, err := h.userService.ListUsers(r.Context(), req)
+	if err != nil {
+		httputil.WriteServiceError(w, err)
+		return
+	}
+
+	response.WriteJSON(w, http.StatusOK, resp)
+}
+
+// BulkDeleteUsers godoc
+// @Summary      Массовое удаление пользователей
+// @Description  Удаляет несколько пользователей по списку ISU. Каждый обрабатывается независимо; ответ сообщает, кто удалён и кто пропущен (и почему).
+// @Tags         users
+// @Accept       json
+// @Produce      json
+// @Param Authorization header string true "Bearer <JWT>"
+// @Param        request body BulkDeleteUsersRequest true "Список ISU для удаления"
+// @Success      200 {object} user.BulkDeleteUsersResult
+// @Failure      400 {object} response.ErrorResponse "Некорректный запрос"
+// @Failure      403 {object} response.ErrorResponse "Нет прав"
+// @Security     BearerAuth
+// @Router       /api/users [delete]
+func (h *UserHandler) BulkDeleteUsers(w http.ResponseWriter, r *http.Request) {
+	role, ok := middleware.Role(r.Context())
+	if !ok || role != "admin" {
+		response.WriteError(w, http.StatusForbidden, "admin only")
+		return
+	}
+
+	var req BulkDeleteUsersRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		response.WriteError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if len(req.Isus) == 0 {
+		response.WriteError(w, http.StatusBadRequest, "isus is required")
+		return
+	}
+
+	result, err := h.userService.BulkDeleteUsers(r.Context(), req.Isus)
+	if err != nil {
+		httputil.WriteServiceError(w, err)
+		return
+	}
+
+	response.WriteJSON(w, http.StatusOK, result)
 }
 
 // DeleteUser godoc
