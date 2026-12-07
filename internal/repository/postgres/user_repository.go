@@ -199,6 +199,24 @@ func (u *userRepository) GetByISU(ctx context.Context, isu string) (*domain.User
 	return &user, nil
 }
 
+func (u *userRepository) GetUserProfile(ctx context.Context, isu string) (domain.UserProfile, error) {
+	var profile domain.UserProfile
+	err := u.db.QueryRow(ctx, `
+		SELECT u.isu, u.first_name, u.last_name, u.patronymic, sg.group_code, d.name,
+		       ARRAY(SELECT r.role FROM cores.users_roles r WHERE r.isu = u.isu ORDER BY r.role)
+		FROM cores.users u
+		LEFT JOIN universities_data.students_groups sg ON sg.user_id = u.isu
+		LEFT JOIN universities_data.groups g ON g.code = sg.group_code
+		LEFT JOIN universities_data.departments d ON d.id = g.department_id
+		WHERE u.isu = $1
+	`, isu).Scan(&profile.ISU, &profile.FirstName, &profile.LastName, &profile.Patronymic,
+		&profile.GroupCode, &profile.DepartmentName, &profile.Roles)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.UserProfile{}, domain.ErrUserNotFound
+	}
+	return profile, err
+}
+
 func (u *userRepository) GetUserPassword(ctx context.Context, isu string) (string, error) {
 	const selectQuery = `
 		SELECT
@@ -233,11 +251,36 @@ func (u *userRepository) UpdateProfile(ctx context.Context, user domain.User, re
 }
 
 func (u *userRepository) Delete(ctx context.Context, isu string) error {
-	tx, err := u.db.Begin(ctx)
+	tx, err := u.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Serialize the check and deletion across the single and bulk endpoints.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('user-admin-delete', 0))`); err != nil {
+		return err
+	}
+	// The row lock also orders this deletion against new role assignments.
+	var lockedISU string
+	err = tx.QueryRow(ctx, `SELECT isu FROM cores.users WHERE isu = $1 FOR UPDATE`, isu).Scan(&lockedISU)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.ErrUserNotFound
+	}
+	if err != nil {
+		return err
+	}
+	var lastAdmin bool
+	err = tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM cores.users_roles WHERE isu = $1 AND lower(role) = 'admin')
+		   AND NOT EXISTS (SELECT 1 FROM cores.users_roles WHERE isu <> $1 AND lower(role) = 'admin')
+	`, isu).Scan(&lastAdmin)
+	if err != nil {
+		return err
+	}
+	if lastAdmin {
+		return domain.ErrDeleteLastAdmin
+	}
 
 	childDeletes := []string{
 		`DELETE FROM visits.lectures_visiting   WHERE user_id    = $1`,
@@ -268,45 +311,52 @@ func (u *userRepository) Delete(ctx context.Context, isu string) error {
 	return tx.Commit(ctx)
 }
 
-// userListSortColumns whitelists the columns List can sort by, so a caller
-// mistake (or an unvalidated value slipping through) can't be interpolated
-// into the query as arbitrary SQL.
+// Only fixed sort expressions and directions are interpolated into the list query.
 var userListSortColumns = map[string]string{
-	"isu":        "u.isu",
 	"first_name": "u.first_name",
 	"last_name":  "u.last_name",
 }
 
 func (u *userRepository) List(ctx context.Context, filter UserListFilter) ([]domain.User, int, error) {
-	sortColumn, ok := userListSortColumns[filter.SortBy]
+	column, ok := userListSortColumns[filter.SortBy]
 	if !ok {
-		sortColumn = userListSortColumns["last_name"]
+		column = userListSortColumns["last_name"]
 	}
 	direction := "ASC"
 	if filter.SortDesc {
 		direction = "DESC"
 	}
+	orderBy := fmt.Sprintf("%s %s NULLS LAST, u.isu", column, direction)
+	if filter.SortBy == "isu" {
+		// Compare digit strings by their significant lengths and then by value.
+		// This preserves leading zeros in the response and avoids integer overflow.
+		orderBy = fmt.Sprintf(`
+			CASE WHEN u.isu ~ '^[0-9]+$' THEN length(ltrim(u.isu, '0')) END %[1]s NULLS LAST,
+			CASE WHEN u.isu ~ '^[0-9]+$' THEN ltrim(u.isu, '0') END COLLATE "C" %[1]s NULLS LAST,
+			u.isu COLLATE "C" %[1]s
+		`, direction)
+	}
 
-	// sg/g (student's group and its department) are joined directly in the
-	// WHERE clause rather than through the role's filter/aggregate split
-	// below, because students_groups.user_id is a primary key: at most one
-	// row per user, so filtering on it can't drop roles from the aggregate.
 	query := fmt.Sprintf(`
-		SELECT u.isu, u.first_name, u.last_name, u.patronymic, sg.group_code,
-		       COALESCE(array_agg(r.role) FILTER (WHERE r.role IS NOT NULL), ARRAY[]::text[]) AS roles,
-		       count(*) OVER() AS total
-		FROM cores.users u
-		LEFT JOIN cores.users_roles r ON r.isu = u.isu
-		LEFT JOIN universities_data.students_groups sg ON sg.user_id = u.isu
-		LEFT JOIN universities_data.groups g ON g.code = sg.group_code
-		WHERE
-			($1 = '' OR EXISTS (SELECT 1 FROM cores.users_roles rf WHERE rf.isu = u.isu AND rf.role = $1))
-			AND ($2 = '' OR sg.group_code = $2)
-			AND ($3::bigint IS NULL OR g.department_id = $3)
-		GROUP BY u.isu, u.first_name, u.last_name, u.patronymic, sg.group_code
-		ORDER BY %s %s NULLS LAST, u.isu
-		LIMIT $4 OFFSET $5
-	`, sortColumn, direction)
+		WITH matching AS (
+			SELECT u.isu, u.first_name, u.last_name, u.patronymic, sg.group_code
+			FROM cores.users u
+			LEFT JOIN universities_data.students_groups sg ON sg.user_id = u.isu
+			LEFT JOIN universities_data.groups g ON g.code = sg.group_code
+			WHERE
+				($1 = '' OR EXISTS (SELECT 1 FROM cores.users_roles rf WHERE rf.isu = u.isu AND rf.role = $1))
+				AND ($2 = '' OR sg.group_code = $2)
+				AND ($3::bigint IS NULL OR g.department_id = $3)
+		), page AS (
+			SELECT u.* FROM matching u ORDER BY %[1]s LIMIT $4 OFFSET $5
+		)
+		SELECT u.isu, COALESCE(u.first_name, ''), COALESCE(u.last_name, ''), u.patronymic, u.group_code,
+		       ARRAY(SELECT r.role FROM cores.users_roles r WHERE r.isu = u.isu ORDER BY r.role),
+		       counts.total
+		FROM (SELECT count(*) AS total FROM matching) counts
+		LEFT JOIN page u ON TRUE
+		ORDER BY %[1]s
+	`, orderBy)
 
 	rows, err := u.db.Query(ctx, query, filter.Role, filter.GroupCode, filter.DepartmentID, filter.Limit, filter.Offset)
 	if err != nil {
@@ -318,10 +368,15 @@ func (u *userRepository) List(ctx context.Context, filter UserListFilter) ([]dom
 	total := 0
 	for rows.Next() {
 		var usr domain.User
-		if err := rows.Scan(&usr.ISU, &usr.FirstName, &usr.LastName, &usr.Patronymic, &usr.GroupCode, &usr.Roles, &total); err != nil {
+		var isu *string
+		if err := rows.Scan(&isu, &usr.FirstName, &usr.LastName, &usr.Patronymic, &usr.GroupCode, &usr.Roles, &total); err != nil {
 			return nil, 0, err
 		}
-		users = append(users, usr)
+		// The count row still exists when there is no user on the requested page.
+		if isu != nil {
+			usr.ISU = *isu
+			users = append(users, usr)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, err

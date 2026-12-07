@@ -24,8 +24,9 @@ type UserService interface {
 	AddUserRoles(ctx context.Context, isu string, roles []string) ([]string, error)
 	GetUserRoles(ctx context.Context, isu string) ([]string, error)
 	ListUsers(ctx context.Context, req ListUsersRequest) (ListUsersResponse, error)
-	DeleteUser(ctx context.Context, isu string) error
-	BulkDeleteUsers(ctx context.Context, isus []string) (BulkDeleteUsersResult, error)
+	GetUserProfile(ctx context.Context, isu string) (UserProfileResponse, error)
+	DeleteUser(ctx context.Context, actorISU, isu string) error
+	BulkDeleteUsers(ctx context.Context, actorISU string, isus []string) (BulkDeleteUsersResult, error)
 	GetUserFace(ctx context.Context, isu string, slot domain.FaceSlot) ([]byte, time.Time, error)
 	GetUserFacesMeta(ctx context.Context, isu string) (FacesMetaResponse, error)
 	UpdateProfile(ctx context.Context, isu string, request UpdateProfileRequest) (ProfileResponse, error)
@@ -365,6 +366,31 @@ func (h *UserHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	response.WriteJSON(w, http.StatusOK, resp)
 }
 
+// GetUserProfile godoc
+// @Summary      Профиль пользователя для администратора
+// @Tags         users
+// @Produce      json
+// @Param        isu query string true "ИСУ пользователя"
+// @Success      200 {object} user.UserProfileResponse
+// @Failure      400 {object} response.ErrorResponse "ИСУ не указан"
+// @Failure      403 {object} response.ErrorResponse "Нет прав"
+// @Failure      404 {object} response.ErrorResponse "Пользователь не найден"
+// @Security     BearerAuth
+// @Router       /api/user/admin/profile [get]
+func (h *UserHandler) GetUserProfile(w http.ResponseWriter, r *http.Request) {
+	isu := strings.TrimSpace(r.URL.Query().Get("isu"))
+	if isu == "" {
+		response.WriteError(w, http.StatusBadRequest, "isu is required")
+		return
+	}
+	profile, err := h.userService.GetUserProfile(r.Context(), isu)
+	if err != nil {
+		httputil.WriteServiceError(w, err)
+		return
+	}
+	response.WriteJSON(w, http.StatusOK, profile)
+}
+
 // BulkDeleteUsers godoc
 // @Summary      Массовое удаление пользователей
 // @Description  Удаляет несколько пользователей по списку ISU. Каждый обрабатывается независимо; ответ сообщает, кто удалён и кто пропущен (и почему).
@@ -379,8 +405,9 @@ func (h *UserHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 // @Security     BearerAuth
 // @Router       /api/users [delete]
 func (h *UserHandler) BulkDeleteUsers(w http.ResponseWriter, r *http.Request) {
-	role, ok := middleware.Role(r.Context())
-	if !ok || role != "admin" {
+	role, _ := middleware.Role(r.Context())
+	actorISU, ok := middleware.UserID(r.Context())
+	if !ok || actorISU == "" || role != "admin" {
 		response.WriteError(w, http.StatusForbidden, "admin only")
 		return
 	}
@@ -395,7 +422,7 @@ func (h *UserHandler) BulkDeleteUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := h.userService.BulkDeleteUsers(r.Context(), req.Isus)
+	result, err := h.userService.BulkDeleteUsers(r.Context(), actorISU, req.Isus)
 	if err != nil {
 		httputil.WriteServiceError(w, err)
 		return
@@ -414,12 +441,15 @@ func (h *UserHandler) BulkDeleteUsers(w http.ResponseWriter, r *http.Request) {
 // @Success      200 {string} string "ok"
 // @Failure      400 {object} response.ErrorResponse "ISU не указан"
 // @Failure      403 {object} response.ErrorResponse "Нет прав"
+// @Failure      404 {object} response.ErrorResponse "Пользователь не найден"
+// @Failure      409 {object} response.ErrorResponse "Учётная запись защищена от удаления"
 // @Failure      500 {object} response.ErrorResponse "Внутренняя ошибка"
 // @Security     BearerAuth
 // @Router       /api/users/{isu} [delete]
 func (h *UserHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {
-	role, ok := middleware.Role(r.Context())
-	if !ok || role != "admin" {
+	role, _ := middleware.Role(r.Context())
+	actorISU, ok := middleware.UserID(r.Context())
+	if !ok || actorISU == "" || role != "admin" {
 		response.WriteError(w, http.StatusForbidden, "admin only")
 		return
 	}
@@ -430,15 +460,19 @@ func (h *UserHandler) DeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.userService.DeleteUser(r.Context(), isu); err != nil {
+	if err := h.userService.DeleteUser(r.Context(), actorISU, isu); err != nil {
 		switch {
 		case errors.Is(err, domain.ErrUserNotFound):
 			response.WriteError(w, http.StatusNotFound, "user not found")
 		case errors.Is(err, domain.ErrUserHasLectures):
 			response.WriteError(w, http.StatusConflict, "user is a teacher with existing lectures — reassign or delete them first")
+		case errors.Is(err, domain.ErrDeleteOwnAccount), errors.Is(err, domain.ErrDeleteLastAdmin):
+			response.WriteJSON(w, http.StatusConflict, map[string]string{
+				"code": "protected_user", "error": err.Error(),
+			})
 		default:
 			log.Printf("delete user %s failed: %v", isu, err)
-			response.WriteError(w, http.StatusInternalServerError, err.Error())
+			response.WriteError(w, http.StatusInternalServerError, "internal server error")
 		}
 		return
 	}

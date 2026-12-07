@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"monitoring_backend/internal/domain"
 	"monitoring_backend/internal/repository/postgres"
 	"monitoring_backend/internal/service/common"
@@ -191,26 +192,39 @@ func (s *userService) ListUsers(ctx context.Context, req http.ListUsersRequest) 
 	}
 	out := make([]http.UserResponse, 0, len(users))
 	for _, u := range users {
-		roles := u.Roles
-		if roles == nil {
-			roles = []string{}
-		}
-		out = append(out, http.UserResponse{
-			ISU:        u.ISU,
-			FirstName:  u.FirstName,
-			LastName:   u.LastName,
-			Patronymic: u.Patronymic,
-			GroupCode:  u.GroupCode,
-			Roles:      roles,
-		})
+		out = append(out, userResponse(u))
 	}
-	return http.ListUsersResponse{Users: out, Total: total}, nil
+	return http.ListUsersResponse{Users: out, Total: total, BulkDeleteLimit: maxBulkDeleteUsers}, nil
 }
 
-func (s *userService) DeleteUser(ctx context.Context, isu string) error {
+func (s *userService) GetUserProfile(ctx context.Context, isu string) (http.UserProfileResponse, error) {
+	profile, err := s.userRepo.GetUserProfile(ctx, isu)
+	if err != nil {
+		return http.UserProfileResponse{}, err
+	}
+	return http.UserProfileResponse{
+		UserResponse: userResponse(profile.User), DepartmentName: profile.DepartmentName,
+	}, nil
+}
+
+func userResponse(user domain.User) http.UserResponse {
+	roles := user.Roles
+	if roles == nil {
+		roles = []string{}
+	}
+	return http.UserResponse{
+		ISU: user.ISU, FirstName: user.FirstName, LastName: user.LastName,
+		Patronymic: user.Patronymic, GroupCode: user.GroupCode, Roles: roles,
+	}
+}
+
+func (s *userService) DeleteUser(ctx context.Context, actorISU, isu string) error {
 	isu = strings.TrimSpace(isu)
 	if isu == "" {
 		return fmt.Errorf("isu is empty")
+	}
+	if isu == actorISU {
+		return domain.ErrDeleteOwnAccount
 	}
 	return s.userRepo.Delete(ctx, isu)
 }
@@ -218,7 +232,7 @@ func (s *userService) DeleteUser(ctx context.Context, isu string) error {
 // BulkDeleteUsers deletes each ISU independently and reports which ones were
 // removed and which were skipped (and why), instead of failing the whole
 // batch over one bad or already-gone ISU.
-func (s *userService) BulkDeleteUsers(ctx context.Context, isus []string) (http.BulkDeleteUsersResult, error) {
+func (s *userService) BulkDeleteUsers(ctx context.Context, actorISU string, isus []string) (http.BulkDeleteUsersResult, error) {
 	if len(isus) > maxBulkDeleteUsers {
 		return http.BulkDeleteUsersResult{}, fmt.Errorf("%w: можно удалить не больше %d пользователей за раз", domain.ErrInvalidInput, maxBulkDeleteUsers)
 	}
@@ -235,13 +249,18 @@ func (s *userService) BulkDeleteUsers(ctx context.Context, isus []string) (http.
 		}
 		seen[isu] = true
 
-		if err := s.userRepo.Delete(ctx, isu); err != nil {
-			reason := err.Error()
+		if err := s.DeleteUser(ctx, actorISU, isu); err != nil {
+			var reason string
 			switch {
+			case errors.Is(err, domain.ErrDeleteOwnAccount), errors.Is(err, domain.ErrDeleteLastAdmin):
+				reason = err.Error()
 			case errors.Is(err, domain.ErrUserNotFound):
 				reason = "пользователь не найден"
 			case errors.Is(err, domain.ErrUserHasLectures):
 				reason = "преподаватель с лекциями — переназначьте или удалите их сначала"
+			default:
+				slog.ErrorContext(ctx, "bulk delete user failed", "isu", isu, "error", err)
+				reason = "не удалось удалить пользователя"
 			}
 			result.Skipped = append(result.Skipped, http.BulkUserSkipped{ISU: isu, Reason: reason})
 			continue

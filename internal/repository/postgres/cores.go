@@ -22,6 +22,7 @@ type UserRepository interface {
 	Create(ctx context.Context, user *domain.User) error
 	CreateWithAccess(ctx context.Context, user domain.User, passwordHash string, departmentID *int64) error
 	GetByISU(ctx context.Context, isu string) (*domain.User, error)
+	GetUserProfile(ctx context.Context, isu string) (domain.UserProfile, error)
 	List(ctx context.Context, filter UserListFilter) ([]domain.User, int, error)
 	UpdateProfile(ctx context.Context, user domain.User, replacePatronymic bool) (domain.User, error)
 	Delete(ctx context.Context, isu string) error

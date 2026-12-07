@@ -45,6 +45,11 @@ type UserResponse struct {
 	Roles      []string `json:"roles"`
 }
 
+type UserProfileResponse struct {
+	UserResponse
+	DepartmentName *string `json:"department_name,omitempty"`
+}
+
 type ListUsersRequest struct {
 	Limit        int
 	Offset       int
@@ -57,8 +62,9 @@ type ListUsersRequest struct {
 }
 
 type ListUsersResponse struct {
-	Users []UserResponse `json:"users"`
-	Total int            `json:"total"`
+	Users           []UserResponse `json:"users"`
+	Total           int            `json:"total"`
+	BulkDeleteLimit int            `json:"bulk_delete_limit"`
 }
 
 type BulkDeleteUsersRequest struct {
