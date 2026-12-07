@@ -23,6 +23,11 @@ type User struct {
 	Roles      []string
 }
 
+type UserProfile struct {
+	User
+	DepartmentName *string
+}
+
 type UserFaces struct {
 	mu                  sync.Mutex
 	User                User
@@ -38,6 +43,8 @@ var (
 	ErrEmbeddingServiceUnavailable = errors.New("embedding service unavailable")
 	ErrFaceNotDetected             = errors.New("face not detected in photo")
 	ErrFaceImageNotFound           = errors.New("face image not found")
+	ErrDeleteOwnAccount            = errors.New("Нельзя удалить собственную учётную запись")
+	ErrDeleteLastAdmin             = errors.New("Нельзя удалить последнего администратора")
 	ErrUserNotFound                = errors.New("user not found")
 	ErrRoleAlreadyAssigned         = errors.New("role already assigned")
 	ErrUserHasLectures             = errors.New("user is a teacher with existing lectures")

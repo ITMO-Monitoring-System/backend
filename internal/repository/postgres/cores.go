@@ -6,11 +6,24 @@ import (
 	"time"
 )
 
+// UserListFilter narrows and orders a ListUsers page. SortBy is validated by
+// the caller against a fixed whitelist before reaching the repository.
+type UserListFilter struct {
+	Role         string
+	DepartmentID *int64
+	GroupCode    string
+	Limit        int
+	Offset       int
+	SortBy       string
+	SortDesc     bool
+}
+
 type UserRepository interface {
 	Create(ctx context.Context, user *domain.User) error
 	CreateWithAccess(ctx context.Context, user domain.User, passwordHash string, departmentID *int64) error
 	GetByISU(ctx context.Context, isu string) (*domain.User, error)
-	List(ctx context.Context, limit, offset int, role string) ([]domain.User, error)
+	GetUserProfile(ctx context.Context, isu string) (domain.UserProfile, error)
+	List(ctx context.Context, filter UserListFilter) ([]domain.User, int, error)
 	UpdateProfile(ctx context.Context, user domain.User, replacePatronymic bool) (domain.User, error)
 	Delete(ctx context.Context, isu string) error
 	SetPassword(ctx context.Context, isu, password string) error
