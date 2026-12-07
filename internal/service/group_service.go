@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -33,6 +34,12 @@ func (s *GroupService) ListByDepartment(ctx context.Context, req groupdto.ListGr
 	if err != nil {
 		return nil, err
 	}
+	// The DB gives a plain lexicographic ORDER BY; re-sort "naturally" here so
+	// group codes with a different number of digits (M9 vs M10) line up as a
+	// human would expect, which the frontend table then just renders as-is.
+	sort.SliceStable(gs, func(i, j int) bool {
+		return domain.CompareGroupCodes(gs[i].Code, gs[j].Code) < 0
+	})
 	out := make([]groupdto.GroupResponse, 0, len(gs))
 	for _, g := range gs {
 		out = append(out, mapGroup(g))
