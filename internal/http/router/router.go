@@ -130,6 +130,8 @@ func New(d Dependencies) *mux.Router {
 	visitsGroup.HandleFunc("/teacher/{lecture_id}/groups", d.VisitsHandler.GetLectureGroups).Methods(http.MethodGet)
 	visitsGroup.HandleFunc("/teacher/{lecture_id}/{group_code}/students", d.VisitsHandler.GetLectureGroupStudents).Methods(http.MethodGet)
 	visitsGroup.HandleFunc("/teacher/subjects", d.VisitsHandler.GetTeacherSubjects).Methods(http.MethodGet)
+	visitsGroup.Handle("/teacher/lectures/{lecture_id}/runs/{run_id}/observations",
+		middleware.RequireRole("teacher")(http.HandlerFunc(d.VisitsHandler.GetRunObservations))).Methods(http.MethodGet)
 
 	// admin: users list + delete
 	usersAdminGroup := api.PathPrefix("/users").Subrouter()

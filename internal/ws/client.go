@@ -37,6 +37,7 @@ func (c *Client) Read() {
 		var cmd struct {
 			Action    string `json:"action"`
 			LectureID string `json:"lecture_id"`
+			RequestID string `json:"request_id"`
 		}
 
 		if json.Unmarshal(msg, &cmd) != nil {
@@ -50,7 +51,9 @@ func (c *Client) Read() {
 		}
 
 		if cmd.Action == "subscribe" {
-			c.hub.Subscribe(c, lectureID)
+			if !c.hub.Subscribe(c, lectureID, cmd.RequestID) {
+				return
+			}
 			slog.Info("ws_subscribed", "service", "backend", "event", "ws_subscribed", "lecture_id", lectureID)
 		}
 

@@ -28,7 +28,7 @@ func NewHub(serv VisitsService) *Hub {
 	}
 }
 
-func (h *Hub) Subscribe(c *Client, lectureID int64) {
+func (h *Hub) Subscribe(c *Client, lectureID int64, requestID string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
@@ -36,15 +36,32 @@ func (h *Hub) Subscribe(c *Client, lectureID int64) {
 		h.lectures[lectureID] = make(map[*Client]bool)
 	}
 	h.lectures[lectureID][c] = true
+	if requestID != "" {
+		payload, _ := json.Marshal(struct {
+			Type      string `json:"type"`
+			LectureID int64  `json:"lecture_id"`
+			RequestID string `json:"request_id"`
+		}{"subscribed", lectureID, requestID})
+		select {
+		case c.send <- payload:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (h *Hub) RemoveClient(c *Client) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	for _, clients := range h.lectures {
+	for lectureID, clients := range h.lectures {
 		delete(clients, c)
+		if len(clients) == 0 {
+			delete(h.lectures, lectureID)
+		}
 	}
+	close(c.send)
 }
 
 func (h *Hub) Unsubscribe(c *Client, lectureID int64) {

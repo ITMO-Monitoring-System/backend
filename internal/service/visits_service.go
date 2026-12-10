@@ -18,6 +18,10 @@ func NewVisitService(repo postgres.LectureVisitRepository) *visitService {
 	return &visitService{repo: repo}
 }
 
+func (s *visitService) GetRunObservations(ctx context.Context, teacherISU string, lectureID int64, runID string) (*visits.RunObservations, error) {
+	return s.repo.GetRunObservations(ctx, teacherISU, lectureID, runID)
+}
+
 func (v *visitService) AddUserVisitsLecture(ctx context.Context, visit domain.LectureVisit) (*ws.UserVisitsLectureResponse, error) {
 	observation, err := v.repo.Add(ctx, visit)
 	if err != nil {

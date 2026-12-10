@@ -5,12 +5,14 @@ import (
 	"monitoring_backend/internal/domain"
 	"monitoring_backend/internal/http/middleware"
 	"monitoring_backend/internal/http/response"
+	"monitoring_backend/internal/ws"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gorilla/mux"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type GetLecturesFilter struct {
@@ -30,6 +32,7 @@ type LectureAttendance struct {
 }
 
 type visitsService interface {
+	GetRunObservations(ctx context.Context, teacherISU string, lectureID int64, runID string) (*RunObservations, error)
 	GetTeacherReport(ctx context.Context, teacherISU string, subjectID int64, filter TeacherReportFilter) (TeacherReport, error)
 	GetVisitedSubjectsByISU(ctx context.Context, isu string) ([]domain.Subject, error)
 	GetStudentLecturesBySubject(ctx context.Context, isu string, subjectID int64, filter GetLecturesFilter) (items []LectureAttendance, total int, err error)
@@ -66,6 +69,43 @@ type VisitsHandler struct {
 
 func NewVisitsHandler(visitsService visitsService) *VisitsHandler {
 	return &VisitsHandler{visitsService: visitsService}
+}
+
+type RunObservations struct {
+	LectureID int64                          `json:"lecture_id"`
+	RunID     string                         `json:"run_id"`
+	State     string                         `json:"state"`
+	Items     []ws.UserVisitsLectureResponse `json:"observations"`
+}
+
+func (h *VisitsHandler) GetRunObservations(w http.ResponseWriter, r *http.Request) {
+	teacher, ok := middleware.UserID(r.Context())
+	if !ok || teacher == "" {
+		response.WriteError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	vars := mux.Vars(r)
+	lectureID, err := parseIDPath(vars, "lecture_id")
+	if err != nil {
+		response.WriteError(w, http.StatusBadRequest, "invalid lecture_id")
+		return
+	}
+	var runID pgtype.UUID
+	if runID.Scan(vars["run_id"]) != nil || !runID.Valid {
+		response.WriteError(w, http.StatusBadRequest, "invalid run_id")
+		return
+	}
+	result, err := h.visitsService.GetRunObservations(r.Context(), teacher, lectureID, runID.String())
+	if err != nil {
+		response.WriteError(w, http.StatusInternalServerError, "could not load lecture run")
+		return
+	}
+	if result == nil {
+		response.WriteError(w, http.StatusNotFound, "lecture run not found")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	response.WriteJSON(w, http.StatusOK, result)
 }
 
 // GetVisitedSubjects godoc

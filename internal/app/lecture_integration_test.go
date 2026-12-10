@@ -116,6 +116,27 @@ func TestLectureScheduleAPI(t *testing.T) {
 		t.Fatalf("unexpected created lecture: %+v", first)
 	}
 	path := fmt.Sprintf("%s/%d", base, first.ID)
+	const snapshotID = "7e84ed3d-c627-47d1-946d-e76b98f33665"
+	const nextSnapshotID = "42a20f33-e922-4674-8eac-ca64a94b20c2"
+	snapshotPath := func(runID string) string {
+		return fmt.Sprintf("/api/visits/teacher/lectures/%d/runs/%s/observations", first.ID, runID)
+	}
+	_, err = db.Exec(ctx, `
+		INSERT INTO universities_data.lecture_runs (lecture_id, run_id, finished, interrupted)
+		VALUES ($1, $2, true, true), ($1, $3, false, false)
+	`, first.ID, snapshotID, nextSnapshotID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(send(http.MethodGet, snapshotPath(snapshotID), "", ""), http.StatusUnauthorized, "")
+	check(send(http.MethodGet, snapshotPath(snapshotID), student, ""), http.StatusForbidden, "")
+	check(send(http.MethodGet, snapshotPath(snapshotID), other, ""), http.StatusNotFound, "")
+	check(send(http.MethodGet, snapshotPath("bad-id"), owner, ""), http.StatusBadRequest, "")
+	check(send(http.MethodGet, snapshotPath(snapshotID), owner, ""), http.StatusOK, `"state":"interrupted","observations":[]`)
+	check(send(http.MethodGet, snapshotPath(nextSnapshotID), owner, ""), http.StatusOK, `"state":"running","observations":[]`)
+	if _, err := db.Exec(ctx, `DELETE FROM universities_data.lecture_runs WHERE lecture_id = $1`, first.ID); err != nil {
+		t.Fatal(err)
+	}
 	check(send(http.MethodPut, path, other, body), http.StatusNotFound, "")
 	check(send(http.MethodDelete, path, other, ""), http.StatusNotFound, "")
 	check(send(http.MethodDelete, path, student, ""), http.StatusForbidden, "")

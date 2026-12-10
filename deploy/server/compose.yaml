@@ -153,6 +153,7 @@ services:
       <<: *recognition-model
       FACE_RECOGNITION_WORKERS: "4"
       FACE_RECOGNITION_THRESHOLD: "0.55"
+      FACE_RECOGNITION_MIN_MARGIN: "${FACE_RECOGNITION_MIN_MARGIN:-0}"
       FACE_DIRECT_RECOGNITION: "0"
       OUT_AMQP_URL: amqp://recognizing:${RESULTS_PASSWORD}@recognizing-rabbitmq:5672/
       OUT_QUEUE_PREFIX: faces.recognition.out
@@ -200,6 +201,7 @@ services:
       TILE_DETECT_COLS: "4"
       TILE_DETECT_ROWS: "2"
       TILE_DETECT_EVERY_N_FRAMES: "2"
+      FAR_DETECT_REGIONS: "${FAR_DETECT_REGIONS:-[]}"
       TILE_DETECT_OVERLAP: "0.30"
       TILE_DETECT_NMS_IOU: "0.40"
       TILE_DETECT_MIN_FACE_PX: "20"

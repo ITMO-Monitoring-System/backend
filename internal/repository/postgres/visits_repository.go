@@ -12,10 +12,62 @@ import (
 
 	"monitoring_backend/internal/domain"
 	"monitoring_backend/internal/http/handlers/visits"
+	"monitoring_backend/internal/ws"
 )
 
 type lectureVisitsRepository struct {
 	db *pgxpool.Pool
+}
+
+func (v *lectureVisitsRepository) GetRunObservations(ctx context.Context, teacherISU string, lectureID int64, runID string) (*visits.RunObservations, error) {
+	tx, err := v.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	result := visits.RunObservations{LectureID: lectureID, RunID: runID, Items: []ws.UserVisitsLectureResponse{}}
+	err = tx.QueryRow(ctx, `
+		SELECT CASE WHEN r.interrupted THEN 'interrupted' WHEN r.finished THEN 'completed' ELSE 'running' END
+		FROM universities_data.lecture_runs r
+		JOIN universities_data.lectures l ON l.id = r.lecture_id
+		WHERE l.id = $1 AND l.teacher_id = $2 AND r.run_id = $3
+	`, lectureID, teacherISU, runID).Scan(&result.State)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT v.id, o.observed_at, max(o.observed_at) OVER (PARTITION BY o.user_id),
+		       u.isu, u.first_name, u.last_name, u.patronymic, sg.group_code
+		FROM visits.lecture_observations o
+		JOIN visits.lectures_visiting v USING (run_id, user_id)
+		JOIN cores.users u ON u.isu = o.user_id
+		LEFT JOIN LATERAL (
+			SELECT group_code FROM universities_data.students_groups
+			WHERE user_id = u.isu ORDER BY group_code LIMIT 1
+		) sg ON true
+		WHERE v.lecture_id = $1 AND o.run_id = $2::text::uuid
+		ORDER BY o.observed_at, o.request_id
+	`, lectureID, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		item := ws.UserVisitsLectureResponse{LectureID: lectureID, RunID: runID}
+		if err := rows.Scan(&item.AttendanceID, &item.ObservedAt, &item.LastSeenAt, &item.User.ISU,
+			&item.User.Name, &item.User.LastName, &item.User.Patronymic, &item.Group); err != nil {
+			return nil, err
+		}
+		result.Items = append(result.Items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return &result, tx.Commit(ctx)
 }
 
 func NewLectureVisitsRepository(db *pgxpool.Pool) *lectureVisitsRepository {

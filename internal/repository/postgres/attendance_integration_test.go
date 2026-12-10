@@ -106,8 +106,8 @@ func TestAttendanceThroughRabbitMQ(t *testing.T) {
 	requireNoError(t, err)
 	defer socket.Close()
 	updates := make(chan ws.UserVisitsLectureResponse, 100)
-	subscribed := make(chan struct{})
-	socket.SetPongHandler(func(string) error { close(subscribed); return nil })
+	pong := make(chan struct{}, 1)
+	socket.SetPongHandler(func(string) error { pong <- struct{}{}; return nil })
 	go func() {
 		defer close(updates)
 		for {
@@ -121,7 +121,7 @@ func TestAttendanceThroughRabbitMQ(t *testing.T) {
 	requireNoError(t, socket.WriteJSON(map[string]string{"action": "subscribe", "lecture_id": "9000"}))
 	requireNoError(t, socket.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)))
 	select {
-	case <-subscribed:
+	case <-pong:
 	case <-ctx.Done():
 		t.Fatal("WebSocket did not acknowledge the ping after subscription")
 	}
@@ -219,6 +219,63 @@ saved:
 	}
 	if len(report.Items) != 4 {
 		t.Fatalf("teacher report: %+v", report)
+	}
+
+	_, err = db.Exec(ctx, `INSERT INTO universities_data.lecture_runs (lecture_id, run_id, finished)
+		VALUES (9000, $1, true), (9000, $2, false)`, run1, run2)
+	requireNoError(t, err)
+	requireNoError(t, socket.WriteJSON(map[string]string{"action": "unsubscribe", "lecture_id": "9000"}))
+	requireNoError(t, socket.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second)))
+	select {
+	case <-pong:
+	case <-ctx.Done():
+		t.Fatal("unsubscribe was not processed")
+	}
+	publish(run2, "while-disconnected", "attendance-student", 195_000)
+	for {
+		var saved bool
+		requireNoError(t, db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM visits.lecture_observations
+			WHERE run_id = $1 AND request_id = 'while-disconnected')`, run2).Scan(&saved))
+		if saved {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("disconnected observation was not stored")
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	reconnected, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	requireNoError(t, err)
+	defer reconnected.Close()
+	requireNoError(t, reconnected.SetReadDeadline(time.Now().Add(2*time.Second)))
+	requireNoError(t, reconnected.WriteJSON(map[string]string{
+		"action": "subscribe", "lecture_id": "9000", "request_id": "snapshot-2",
+	}))
+	var ack struct {
+		Type      string `json:"type"`
+		LectureID int64  `json:"lecture_id"`
+		RequestID string `json:"request_id"`
+	}
+	requireNoError(t, reconnected.ReadJSON(&ack))
+	if ack.Type != "subscribed" || ack.LectureID != 9000 || ack.RequestID != "snapshot-2" {
+		t.Fatalf("subscribe acknowledgement: %+v", ack)
+	}
+	for _, expected := range []struct {
+		runID string
+		state string
+		count int
+	}{{run1, "completed", len(offsets)}, {run2, "running", 4}} {
+		snapshot, err := repo.GetRunObservations(ctx, "attendance-teacher", 9000, expected.runID)
+		requireNoError(t, err)
+		if snapshot == nil || snapshot.State != expected.state || len(snapshot.Items) != expected.count {
+			t.Fatalf("snapshot: %+v, expected %+v", snapshot, expected)
+		}
+		for _, item := range snapshot.Items {
+			if item.RunID != expected.runID {
+				t.Fatalf("snapshot contains item from another run: %+v", item)
+			}
+		}
 	}
 }
 
