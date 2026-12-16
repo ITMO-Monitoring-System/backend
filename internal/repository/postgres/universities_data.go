@@ -45,6 +45,15 @@ type LectureRepository interface {
 	InterruptRun(context.Context, int64, string) error
 	ListMonitoredRuns(context.Context) ([]domain.LectureRun, error)
 	SetRunFinished(context.Context, int64, string, bool) error
+	StartDrainRun(context.Context, int64, string, string) (bool, error)
+	FinishDrainRun(context.Context, int64, string, string, bool) error
+	DrainRunStatus(context.Context, int64, string) (bool, bool, error)
+	MarkDrainCleanup(context.Context, int64, string) error
+	ActiveDrainRun(context.Context, int64) (string, error)
+	CurrentDrain(context.Context, int64) (domain.DrainSnapshot, error)
+	RequestDrain(context.Context, int64, string) error
+	HasCommittedObservation(context.Context, int64, string, string) (bool, error)
+	ObservationOutcome(context.Context, int64, string, string) (domain.ObservationOutcome, error)
 	SaveSchedule(context.Context, domain.LectureSchedule) (domain.LectureCatalogItem, error)
 	DeleteOwned(ctx context.Context, id int64, teacherID string) error
 	GetCatalogItem(context.Context, int64) (domain.LectureCatalogItem, error)

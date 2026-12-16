@@ -87,6 +87,15 @@ func (h *Hub) RecordObservation(ctx context.Context, visit domain.LectureVisit) 
 			"lecture_id", visit.LectureID, "run_id", visit.RunID, "request_id", visit.RequestID, "error_type", fmt.Sprintf("%T", err))
 		return err
 	}
+	if observation.RejectionReason != "" {
+		name := "observation_rejected"
+		if observation.Duplicate {
+			name = "observation_rejection_replayed"
+		}
+		slog.Warn(name, "service", "backend", "event", name, "lecture_id", visit.LectureID, "run_id", visit.RunID,
+			"request_id", visit.RequestID, "reason", observation.RejectionReason)
+		return nil
+	}
 	if observation.Duplicate {
 		slog.Info("visit_deduplicated", "service", "backend", "event", "visit_deduplicated",
 			"lecture_id", visit.LectureID, "run_id", observation.RunID, "request_id", visit.RequestID, "attendance_id", observation.AttendanceID)

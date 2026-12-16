@@ -174,6 +174,17 @@ func New(d Dependencies) *mux.Router {
 	serviceGroup.HandleFunc("/lecture/start", d.LectureManager.StartLecture).Methods(http.MethodPost)
 	serviceGroup.HandleFunc("/lecture/stop", d.LectureManager.StopLecture).Methods(http.MethodPost)
 
+	serviceGroup.HandleFunc("/lecture/{lecture_id}/run-state", d.LectureManager.CurrentDrain).Methods(http.MethodGet)
+	serviceGroup.HandleFunc("/lecture/{lecture_id}/runs/{run_id}/drain/request", d.LectureManager.RequestDrain).Methods(http.MethodPost)
+	serviceGroup.HandleFunc("/lecture/drain/complete", d.LectureManager.CompleteDrain).Methods(http.MethodPost)
+	serviceGroup.HandleFunc("/lecture/drain/abort", d.LectureManager.AbortDrain).Methods(http.MethodPost)
+	serviceGroup.HandleFunc("/lecture/drain/cleanup", d.LectureManager.AcknowledgeDrainCleanup).Methods(http.MethodPost)
+	serviceGroup.HandleFunc("/lecture/{lecture_id}/drain/active", d.LectureManager.ActiveDrain).Methods(http.MethodGet)
+	serviceGroup.HandleFunc("/lecture/{lecture_id}/runs/{run_id}/drain", d.LectureManager.DrainStatus).Methods(http.MethodGet)
+
+	serviceGroup.HandleFunc("/lecture/{lecture_id}/runs/{run_id}/outcomes/{request_id}", d.LectureManager.ObservationOutcome).Methods(http.MethodGet)
+	serviceGroup.HandleFunc("/lecture/{lecture_id}/runs/{run_id}/observations/{request_id}", d.LectureManager.ObservationCommitted).Methods(http.MethodGet)
+
 	r.PathPrefix("/swagger/").Handler(httpSwagger.WrapHandler)
 
 	return r

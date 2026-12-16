@@ -42,14 +42,17 @@ type Manager struct {
 	snapshot recognitionSnapshot
 	amqpURL  string
 	lectures lectureLookup
+	drains   drainLookup
 	consume  func(context.Context, string, int64, func(bool))
 }
 
 func NewManager(hub *ws.Hub, amqpURL string, lectures lectureLookup) *Manager {
+	drains, _ := lectures.(drainLookup)
 	return &Manager{
 		running:  make(map[int64]*resultConsumer),
 		amqpURL:  amqpURL,
 		lectures: lectures,
+		drains:   drains,
 		consume: func(ctx context.Context, queue string, id int64, onReady func(bool)) {
 			rabbit.StartConsumerWithStatus(ctx, amqpURL, queue, id, hub, onReady)
 		},
@@ -127,6 +130,10 @@ func (m *Manager) startLecture(w http.ResponseWriter, r *http.Request, requireOw
 		response.WriteError(w, http.StatusBadRequest, "Invalid queue name")
 		return
 	}
+	if req.DrainVersion != 0 && (requireOwner || req.DrainVersion != drainVersion || !validRunID(req.RunID)) {
+		response.WriteError(w, http.StatusBadRequest, "invalid lecture drain registration")
+		return
+	}
 	if !m.validateLecture(w, r, req.LectureID, requireOwner) {
 		return
 	}
@@ -140,6 +147,11 @@ func (m *Manager) startLecture(w http.ResponseWriter, r *http.Request, requireOw
 	if ok && current.queue != req.Queue {
 		m.mu.Unlock()
 		response.WriteError(w, http.StatusConflict, "Lecture already consumes a different queue")
+		return
+	}
+	if req.DrainVersion == drainVersion {
+		defer m.mu.Unlock()
+		m.startDrain(w, r, req)
 		return
 	}
 	if err := m.lectures.SetRunFinished(r.Context(), req.LectureID, req.RunID, false); err != nil {
@@ -212,26 +224,31 @@ func (m *Manager) stopLecture(w http.ResponseWriter, r *http.Request, requireOwn
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	current, ok := m.running[req.LectureID]
 	if err := m.lectures.SetRunFinished(r.Context(), req.LectureID, req.RunID, true); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, domain.ErrLectureDrainPending) {
+			response.WriteError(w, http.StatusConflict, "lecture_drain_pending")
+		} else if errors.Is(err, pgx.ErrNoRows) {
 			response.WriteError(w, http.StatusNotFound, "Lecture run not found")
 		} else {
 			response.WriteError(w, http.StatusServiceUnavailable, "could not save lecture stop")
 		}
 		return
 	}
+	m.releaseRun(req.LectureID, req.RunID)
+	response.WriteJSON(w, http.StatusOK, "ok")
+}
+
+// releaseRun only cancels the shared consumer after its final run has closed.
+// The caller holds m.mu.
+func (m *Manager) releaseRun(lectureID int64, runID string) {
+	current, ok := m.running[lectureID]
 	if !ok {
-		response.WriteJSON(w, http.StatusOK, "ok")
 		return
 	}
-
-	delete(current.runs, req.RunID)
+	delete(current.runs, runID)
 	if len(current.runs) == 0 {
 		current.cancel()
-		delete(m.running, req.LectureID)
-		slog.Info("lecture_consumer_stopped", "service", "backend", "event", "lecture_consumer_stopped", "lecture_id", req.LectureID)
+		delete(m.running, lectureID)
+		slog.Info("lecture_consumer_stopped", "service", "backend", "event", "lecture_consumer_stopped", "lecture_id", lectureID)
 	}
-
-	response.WriteJSON(w, http.StatusOK, "ok")
 }

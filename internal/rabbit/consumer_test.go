@@ -51,8 +51,8 @@ func TestHandleDelivery(t *testing.T) {
 		{name: "network failure", body: match, storeErr: errors.New("connection closed"), wantCalls: []string{"record"}, wantErr: true},
 		{name: "ambiguous legacy run", body: match, storeErr: domain.ErrInvalidObservationRun, wantCalls: []string{"record", "reject 8 false"}},
 		{name: "unregistered run", body: match, storeErr: pgx.ErrNoRows, wantCalls: []string{"record"}, wantErr: true},
-		{name: "deleted student", body: match, storeErr: &pgconn.PgError{Code: "23503"}, wantCalls: []string{"record", "reject 8 false"}},
-		{name: "invalid text encoding", body: match, storeErr: &pgconn.PgError{Code: "22021"}, wantCalls: []string{"record", "reject 8 false"}},
+		{name: "unconfirmed 23503", body: match, storeErr: &pgconn.PgError{Code: "23503"}, wantCalls: []string{"record"}, wantErr: true},
+		{name: "unconfirmed 22021", body: match, storeErr: &pgconn.PgError{Code: "22021"}, wantCalls: []string{"record"}, wantErr: true},
 		{name: "end of single run", body: `{"end":true}`, wantCalls: []string{"ack 8 false"}},
 		{name: "explicit unmatched", body: `{"lecture_id":7,"status":"no_match"}`, wantCalls: []string{"ack 8 false"}},
 		{name: "explicit no face", body: `{"lecture_id":7,"outcome":"no_face"}`, wantCalls: []string{"ack 8 false"}},
@@ -102,5 +102,44 @@ func TestLegacyDeliveryIdentity(t *testing.T) {
 		if err != nil || visit == nil || visit.RequestID != tt.want || !visit.Date.Equal(publishedAt) {
 			t.Errorf("request=%q message_id=%q: visit=%+v err=%v", tt.requestID, tt.messageID, visit, err)
 		}
+	}
+}
+
+func TestInvalidResultRequiresCheckedKeyAndDurableDecision(t *testing.T) {
+	const run = "3527f097-3231-4513-abbf-4abdd9d25a5b"
+	body := func(id int, run string) []byte {
+		return []byte(fmt.Sprintf(`{"lecture_id":%d,"run_id":%q,"person_id":27,"request_id":"r"}`, id, run))
+	}
+	for _, tc := range []struct {
+		name      string
+		body      []byte
+		messageID string
+		failure   bool
+		calls     []string
+	}{
+		{"attributed", body(1, run), "r", false, []string{"record", "ack 2 false"}},
+		{"cannot persist", body(1, run), "r", true, []string{"record"}},
+		{"wrong lecture", body(2, run), "r", false, []string{"reject 2 false"}},
+		{"wrong message id", body(1, run), "other", false, []string{"reject 2 false"}},
+		{"bad run", body(1, "bad"), "r", false, []string{"reject 2 false"}},
+		{"bad json", []byte("{"), "r", false, []string{"reject 2 false"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			broker := &brokerActions{}
+			msg := amqp.Delivery{Acknowledger: broker, DeliveryTag: 2, MessageId: tc.messageID, Body: tc.body}
+			err := handleDelivery(t.Context(), msg, 1, func(_ context.Context, v domain.LectureVisit) error {
+				if !v.InvalidResult || v.RunID != run || v.RequestID != "r" || v.LectureID != 1 {
+					t.Fatalf("bad key %+v", v)
+				}
+				broker.calls = append(broker.calls, "record")
+				if tc.failure {
+					return errors.New("unconfirmed")
+				}
+				return nil
+			})
+			if (err != nil) != tc.failure || !slices.Equal(tc.calls, broker.calls) {
+				t.Fatalf("calls=%v err=%v", broker.calls, err)
+			}
+		})
 	}
 }

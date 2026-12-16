@@ -208,10 +208,10 @@ for event in events:
         thread.start()
         self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join()))
 
-        def command(action):
+        def command(action, **fields):
             with socket.socket(socket.AF_UNIX) as client:
                 client.connect(str(self.cfg["control_socket"]))
-                client.sendall((json.dumps({"action": action, "lecture_id": "12"}) + "\n").encode())
+                client.sendall((json.dumps({"action": action, "lecture_id": "12", **fields}) + "\n").encode())
                 with client.makefile("r") as stream:
                     return json.loads(stream.readline())
 
@@ -220,7 +220,8 @@ for event in events:
         self.assertEqual(command("start")["session_id"], first["session_id"])
         first_path = Path(first["path"])
         ll.service_once(self.cfg)
-        self.assertEqual(command("stop")["session_id"], first["session_id"])
+        first_stop_requested_at = ll.stamp()
+        self.assertEqual(command("stop", requested_at=first_stop_requested_at)["session_id"], first["session_id"])
         ll.service_once(self.cfg)
         with contextlib.redirect_stdout(io.StringIO()):
             ll.verify(first_path)
@@ -230,6 +231,12 @@ for event in events:
         self.assertTrue(second["ok"])
         self.assertNotEqual(second["session_id"], first["session_id"])
         self.assertNotEqual(second["path"], first["path"])
+        delayed = command("stop", requested_at=first_stop_requested_at)
+        self.assertTrue(delayed["ok"])
+        self.assertEqual(delayed["session_id"], first["session_id"])
+        self.assertFalse(command("stop", requested_at="2026-12-15T20:00:00")["ok"])
+        self.assertEqual(ll.read_state(Path(second["path"]))["state"], "active")
+        self.assertEqual(ll.active_lectures(self.cfg["root"]), ["12"])
         ll.service_once(self.cfg)
         self.assertEqual(command("stop")["session_id"], second["session_id"])
         ll.service_once(self.cfg)

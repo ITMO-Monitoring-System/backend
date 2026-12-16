@@ -594,9 +594,24 @@ def control(cfg, request):
     action = request.get("action")
     if action not in ("start", "stop"):
         raise ValueError("invalid control action")
+    requested_at = None
+    if action == "stop" and "requested_at" in request:
+        value = request["requested_at"]
+        if not isinstance(value, str):
+            raise ValueError("invalid stop request time")
+        try:
+            requested_at = parse_stamp(value)
+        except ValueError:
+            raise ValueError("invalid stop request time") from None
+        if requested_at.tzinfo is None:
+            raise ValueError("invalid stop request time")
     with locked(cfg["root"]):
         matching = [(path, state) for path in sessions(cfg["root"])
                     if (state := read_state(path))["lecture_id"] == lecture_id]
+        if requested_at is not None:
+            # A stop can acquire the collector lock after a later session started.
+            matching = [(path, state) for path, state in matching
+                        if parse_stamp(state["started_at"]) <= requested_at]
         matching.sort(key=lambda item: item[1]["started_at"])
         active = [(path, state) for path, state in matching
                   if state["state"] in ("active", "interrupted") and state.get("ended_at") is None]

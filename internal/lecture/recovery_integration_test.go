@@ -9,29 +9,30 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gorilla/mux"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"monitoring_backend/internal/domain"
 	"monitoring_backend/internal/repository/postgres"
 )
 
-func TestLectureRecovery(t *testing.T) {
+func createIsolatedLectureDB(t *testing.T, ctx context.Context) *pgxpool.Pool {
+	t.Helper()
 	dsn := os.Getenv("ITMO_TEST_CATALOG_DSN")
 	if dsn == "" {
 		t.Skip("set ITMO_TEST_CATALOG_DSN to a disposable migrated database")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
 	admin, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close()
-	name := fmt.Sprintf("lecture_recovery_%d", time.Now().UnixNano())
+	t.Cleanup(admin.Close)
+	name := fmt.Sprintf("lecture_test_%d", time.Now().UnixNano())
 	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name); err != nil {
 		t.Fatal(err)
 	}
@@ -41,12 +42,12 @@ func TestLectureRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
+	t.Cleanup(func() {
 		db.Close()
 		if _, err := admin.Exec(context.Background(), "DROP DATABASE "+name); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
 	paths, err := filepath.Glob("../../migrations/*.up.sql")
 	if err != nil || len(paths) == 0 {
 		t.Fatalf("migrations: %v", err)
@@ -60,11 +61,18 @@ func TestLectureRecovery(t *testing.T) {
 			t.Fatalf("%s: %v", path, err)
 		}
 	}
+	return db
+}
+
+func TestLectureRecovery(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	db := createIsolatedLectureDB(t, ctx)
 	// The database is private to this test; recovery checks can advance time safely.
-	_, err = db.Exec(ctx, `INSERT INTO cores.users VALUES ('recovery-test','Recovery','Test',NULL);
+	_, err := db.Exec(ctx, `INSERT INTO cores.users VALUES ('recovery-test','Recovery','Test',NULL);
         INSERT INTO universities_data.subjects VALUES (9851,'Recovery test');
         INSERT INTO universities_data.lectures (id,date,subject_id,teacher_id)
-        SELECT id, now(), 9851, 'recovery-test' FROM generate_series(9851,9855) AS id;`)
+		SELECT id, now(), 9851, 'recovery-test' FROM generate_series(9851,9856) AS id;`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,6 +280,56 @@ func TestLectureRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertMonitored(false, true)
+	})
+	t.Run("guarded runs share queue but stop independently", func(t *testing.T) {
+		guarded := NewManager(nil, "configured", repo)
+		guarded.consume = func(context.Context, string, int64, func(bool)) {}
+		defer guarded.closeConsumers()
+		check := func(handler http.HandlerFunc, run string, status int, content string) {
+			t.Helper()
+			body := fmt.Sprintf(`{"lecture_id":9856,"run_id":%q,"queue":"shared.9856","drain_version":1}`, run)
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", strings.NewReader(body))
+			r = mux.SetURLVars(r, map[string]string{"lecture_id": "9856", "run_id": run})
+			w := httptest.NewRecorder()
+			handler(w, r)
+			if w.Code != status || !strings.Contains(w.Body.String(), content) {
+				t.Fatalf("run %s: expected %d and %q, got %d %s", run, status, content, w.Code, w.Body)
+			}
+		}
+		check(guarded.StartLecture, oldRun, 200, `"state":"running"`)
+		check(guarded.AcknowledgeDrainCleanup, oldRun, 409, `lecture_drain_pending`)
+		check(guarded.StartLecture, liveRun, 200, `"state":"running"`)
+		check(guarded.ActiveDrain, "", 409, `lecture_drain_ambiguous`)
+		check(guarded.CompleteDrain, oldRun, 200, `"completed":true`)
+		check(guarded.CompleteDrain, oldRun, 200, `"completed":true`)
+		check(guarded.AbortDrain, oldRun, 409, `lecture_run_finished`)
+		check(guarded.DrainStatus, oldRun, 200, `"state":"completed"`)
+		check(guarded.DrainStatus, oldRun, 200, `"cleanup_pending":true`)
+		check(guarded.ActiveDrain, "", 409, `lecture_drain_ambiguous`)
+		check(guarded.AcknowledgeDrainCleanup, oldRun, 200, `"cleanup_pending":false`)
+		check(guarded.AcknowledgeDrainCleanup, oldRun, 200, `"cleanup_pending":false`)
+		check(guarded.DrainStatus, oldRun, 200, `"cleanup_pending":false`)
+		check(guarded.ActiveDrain, "", 200, liveRun)
+		check(guarded.DrainStatus, liveRun, 200, `"state":"running"`)
+		if current := guarded.running[9856]; current == nil || len(current.runs) != 1 {
+			t.Fatal("stop released the other run's consumer")
+		}
+		check(guarded.AbortDrain, liveRun, 200, `"state":"interrupted"`)
+		check(guarded.AbortDrain, liveRun, 200, `"state":"interrupted"`)
+		check(guarded.CompleteDrain, liveRun, 409, `"state":"interrupted"`)
+		check(guarded.AcknowledgeDrainCleanup, liveRun, 409, `"state":"interrupted"`)
+		// Tracking can roll back before recognizing has registered its queue.
+		for range 2 {
+			body := fmt.Sprintf(`{"lecture_id":9856,"run_id":%q}`, missedStart)
+			w := httptest.NewRecorder()
+			guarded.AbortDrain(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/", strings.NewReader(body)))
+			if w.Code != 200 || !strings.Contains(w.Body.String(), `"state":"interrupted"`) {
+				t.Fatalf("abort before registration: %d %s", w.Code, w.Body)
+			}
+		}
+		check(guarded.StartLecture, missedStart, 409, `"state":"interrupted"`)
+		check(guarded.CompleteDrain, missedStart, 409, `"state":"interrupted"`)
+		check(guarded.ActiveDrain, "", 200, `"run_id":null`)
 	})
 
 }

@@ -30,12 +30,13 @@ func (v *visitService) AddUserVisitsLecture(ctx context.Context, visit domain.Le
 
 	user := observation.User
 	response := ws.UserVisitsLectureResponse{
-		AttendanceID: observation.AttendanceID,
-		Duplicate:    observation.Duplicate,
-		LectureID:    visit.LectureID,
-		RunID:        observation.RunID,
-		ObservedAt:   observation.ObservedAt,
-		LastSeenAt:   observation.LastSeenAt,
+		AttendanceID:    observation.AttendanceID,
+		Duplicate:       observation.Duplicate,
+		RejectionReason: observation.RejectionReason,
+		LectureID:       visit.LectureID,
+		RunID:           observation.RunID,
+		ObservedAt:      observation.ObservedAt,
+		LastSeenAt:      observation.LastSeenAt,
 		User: ws.UserResponse{
 			ISU:        user.ISU,
 			Name:       user.FirstName,

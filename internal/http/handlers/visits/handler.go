@@ -72,10 +72,11 @@ func NewVisitsHandler(visitsService visitsService) *VisitsHandler {
 }
 
 type RunObservations struct {
-	LectureID int64                          `json:"lecture_id"`
-	RunID     string                         `json:"run_id"`
-	State     string                         `json:"state"`
-	Items     []ws.UserVisitsLectureResponse `json:"observations"`
+	LectureID     int64                          `json:"lecture_id"`
+	RunID         string                         `json:"run_id"`
+	State         string                         `json:"state"`
+	Items         []ws.UserVisitsLectureResponse `json:"observations"`
+	RejectedCount int                            `json:"rejected_count"`
 }
 
 func (h *VisitsHandler) GetRunObservations(w http.ResponseWriter, r *http.Request) {

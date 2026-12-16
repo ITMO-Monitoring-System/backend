@@ -51,13 +51,13 @@ func (m *Manager) Maintain(ctx context.Context, statusURL string) {
 }
 
 func (m *Manager) reconcile(ctx context.Context, client *http.Client, statusURL string, checkedAt time.Time) error {
-	lectures, err := readRecognizingStatus(ctx, client, statusURL)
+	lectures, statusErr := readRecognizingStatus(ctx, client, statusURL)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// An unsuccessful check immediately invalidates the previous snapshot.
 	m.snapshot = recognitionSnapshot{checkedAt: checkedAt}
-	if err != nil {
-		return err
+	if statusErr != nil && m.drains == nil {
+		return statusErr
 	}
 	live := make(map[int64]map[string]string)
 	for key, item := range lectures {
@@ -82,11 +82,30 @@ func (m *Manager) reconcile(ctx context.Context, client *http.Client, statusURL 
 	if err != nil {
 		return err
 	}
+	active := make(map[runKey]struct{}, len(runs))
+	for _, run := range runs {
+		if !run.Interrupted {
+			active[runKey{run.LectureID, run.RunID}] = struct{}{}
+		}
+	}
+	// The finish transaction may have committed even if the request was canceled
+	// before the manager could remove its in-memory subscription.
+	for id, current := range m.running {
+		for runID := range current.runs {
+			if _, ok := active[runKey{id, runID}]; !ok {
+				m.releaseRun(id, runID)
+			}
+		}
+	}
 	for _, run := range runs {
 		if run.Interrupted {
 			continue // Already reported as interrupted until recovery, replacement, or explicit stop.
 		}
-		if queue, ok := live[run.LectureID][run.RunID]; ok {
+		queue := run.DrainQueue
+		if queue == "" {
+			queue = live[run.LectureID][run.RunID]
+		}
+		if queue != "" {
 			current, exists := m.running[run.LectureID]
 			if exists && current.queue != queue {
 				return fmt.Errorf("lecture %d uses a different results queue", run.LectureID)
@@ -97,6 +116,9 @@ func (m *Manager) reconcile(ctx context.Context, client *http.Client, statusURL 
 			current.runs[run.RunID] = struct{}{}
 			continue
 		}
+		if statusErr != nil {
+			continue
+		}
 		// A start that raced with the snapshot has not had time to appear in it.
 		if run.StartedAt.After(checkedAt.Add(-runStartGrace)) {
 			continue
@@ -104,17 +126,11 @@ func (m *Manager) reconcile(ctx context.Context, client *http.Client, statusURL 
 		if err := m.lectures.InterruptRun(ctx, run.LectureID, run.RunID); err != nil {
 			return err
 		}
-		if current, ok := m.running[run.LectureID]; ok {
-			delete(current.runs, run.RunID)
-			if len(current.runs) == 0 {
-				current.cancel()
-				delete(m.running, run.LectureID)
-			}
-		}
+		m.releaseRun(run.LectureID, run.RunID)
 		slog.Warn("lecture_run_interrupted", "lecture_id", run.LectureID, "run_id", run.RunID)
 	}
 	m.snapshot.lectures = lectures
-	return nil
+	return statusErr
 }
 
 func readRecognizingStatus(ctx context.Context, client *http.Client, url string) (map[runKey]recognizingLecture, error) {

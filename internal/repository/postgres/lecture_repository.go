@@ -111,10 +111,26 @@ func (r *lectureRepository) SetRunFinished(ctx context.Context, id int64, run st
 			return err
 		}
 		if finished {
+			if run == "" {
+				var guarded bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM universities_data.lecture_runs
+					WHERE lecture_id = $1 AND drain_version = 1 AND NOT finished)
+					AND NOT EXISTS (SELECT 1 FROM universities_data.lecture_runs
+					WHERE lecture_id = $1 AND run_id = '' AND NOT finished)`, id).Scan(&guarded); err != nil {
+					return err
+				}
+				if guarded {
+					return domain.ErrLectureDrainPending
+				}
+			}
 			// Keep a terminal record even if stop arrives before a delayed start.
-			_, err := tx.Exec(ctx, `INSERT INTO universities_data.lecture_runs (lecture_id, run_id, finished)
+			tag, err := tx.Exec(ctx, `INSERT INTO universities_data.lecture_runs (lecture_id, run_id, finished)
                 VALUES ($1, $2, true)
-                ON CONFLICT (lecture_id, run_id) DO UPDATE SET finished = true, interrupted = false`, id, run)
+				ON CONFLICT (lecture_id, run_id) DO UPDATE SET finished = true, interrupted = false
+				WHERE lecture_runs.drain_version = 0 OR (lecture_runs.finished AND NOT lecture_runs.interrupted)`, id, run)
+			if err == nil && tag.RowsAffected() == 0 {
+				return domain.ErrLectureDrainPending
+			}
 			return err
 		}
 		var active bool
@@ -128,8 +144,9 @@ func (r *lectureRepository) SetRunFinished(ctx context.Context, id int64, run st
 			        WHEN EXCLUDED.run_id = '' AND lecture_runs.finished AND NOT lecture_runs.interrupted
 			        THEN EXCLUDED.legacy_attendance_run_id ELSE lecture_runs.legacy_attendance_run_id END,
 			    interrupted = false
+			WHERE lecture_runs.drain_version = 0 OR NOT lecture_runs.finished
 			RETURNING NOT finished`, id, run).Scan(&active)
-		if err == nil && !active {
+		if err == pgx.ErrNoRows || (err == nil && !active) {
 			return domain.ErrLectureRunFinished
 		}
 		return err
@@ -146,13 +163,13 @@ func (r *lectureRepository) InterruptRun(ctx context.Context, id int64, run stri
 		}
 		_, err := tx.Exec(ctx, `UPDATE universities_data.lecture_runs
             SET finished = true, interrupted = true, interrupted_at = clock_timestamp()
-            WHERE lecture_id = $1 AND run_id = $2 AND NOT finished`, id, run)
+            WHERE lecture_id = $1 AND run_id = $2 AND NOT finished AND drain_version = 0`, id, run)
 		return err
 	})
 }
 
 func (r *lectureRepository) ListMonitoredRuns(ctx context.Context) ([]domain.LectureRun, error) {
-	rows, err := r.db.Query(ctx, `SELECT r.lecture_id, r.run_id, r.started_at, r.interrupted
+	rows, err := r.db.Query(ctx, `SELECT r.lecture_id, r.run_id, r.started_at, r.interrupted, COALESCE(r.drain_queue, '')
         FROM universities_data.lecture_runs r
         WHERE NOT r.finished OR (r.interrupted AND NOT EXISTS (
             SELECT 1 FROM universities_data.lecture_runs newer
@@ -164,7 +181,7 @@ func (r *lectureRepository) ListMonitoredRuns(ctx context.Context) ([]domain.Lec
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.LectureRun, error) {
 		var run domain.LectureRun
-		err := row.Scan(&run.LectureID, &run.RunID, &run.StartedAt, &run.Interrupted)
+		err := row.Scan(&run.LectureID, &run.RunID, &run.StartedAt, &run.Interrupted, &run.DrainQueue)
 		return run, err
 	})
 }

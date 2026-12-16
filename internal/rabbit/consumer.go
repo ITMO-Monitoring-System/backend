@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	amqp "github.com/rabbitmq/amqp091-go"
 
@@ -153,9 +152,12 @@ func decodeObservation(msg amqp.Delivery, lectureID int64) (*domain.LectureVisit
 	}
 	if result.RunID != "" {
 		var runID pgtype.UUID
-		if runID.Scan(result.RunID) != nil || !runID.Valid {
+		if runID.Scan(result.RunID) != nil || !runID.Valid || runID.String() != result.RunID {
 			return nil, errors.New("invalid run_id")
 		}
+	}
+	if result.RunID != "" && msg.MessageId != "" && result.RequestID != "" && result.RequestID != msg.MessageId {
+		return nil, errors.New("mismatched request_id")
 	}
 	// The manager owns the shared subscription. One run's end marker cannot
 	// stop delivery of pending results or results from another run.
@@ -203,11 +205,38 @@ func decodeObservation(msg amqp.Delivery, lectureID int64) (*domain.LectureVisit
 	}, nil
 }
 
+// A broken payload is attributable only when the independent envelope fields
+// agree. The repository also verifies that this exact run belongs to the queue's
+// lecture. Never borrow the active run to repair a damaged message.
+func invalidResultKey(msg amqp.Delivery, lectureID int64) *domain.LectureVisit {
+	var key struct {
+		LectureID int64  `json:"lecture_id"`
+		RunID     string `json:"run_id"`
+		RequestID string `json:"request_id"`
+	}
+	var id pgtype.UUID
+	if json.Unmarshal(msg.Body, &key) != nil || key.LectureID != lectureID ||
+		id.Scan(key.RunID) != nil || !id.Valid || id.String() != key.RunID ||
+		(msg.MessageId != "" && key.RequestID != "" && key.RequestID != msg.MessageId) {
+		return nil
+	}
+	if key.RequestID == "" {
+		key.RequestID = msg.MessageId
+	}
+	if strings.TrimSpace(key.RequestID) == "" || strings.ContainsRune(key.RequestID, 0) {
+		return nil
+	}
+	return &domain.LectureVisit{LectureID: lectureID, RunID: key.RunID, RequestID: key.RequestID, InvalidResult: true}
+}
+
 func handleDelivery(ctx context.Context, msg amqp.Delivery, lectureID int64, record func(context.Context, domain.LectureVisit) error) error {
 	visit, err := decodeObservation(msg, lectureID)
 	if err != nil {
-		slog.Warn("recognition_invalid", "lecture_id", lectureID, "error", err)
-		return msg.Reject(false)
+		visit = invalidResultKey(msg, lectureID)
+		if visit == nil {
+			slog.Warn("recognition_invalid", "lecture_id", lectureID, "error_type", fmt.Sprintf("%T", err))
+			return msg.Reject(false)
+		}
 	}
 	if visit == nil {
 		return msg.Ack(false)
@@ -222,12 +251,8 @@ func handleDelivery(ctx context.Context, msg amqp.Delivery, lectureID int64, rec
 			slog.Warn("recognition_invalid", "lecture_id", lectureID, "request_id", visit.RequestID, "error", err)
 			return msg.Reject(false)
 		}
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && (strings.HasPrefix(pgErr.Code, "22") || pgErr.Code == "23503") {
-			// Invalid column data or a deleted student/lecture cannot be retried.
-			slog.Warn("recognition_invalid", "lecture_id", lectureID, "request_id", visit.RequestID, "sqlstate", pgErr.Code)
-			return msg.Reject(false)
-		}
+		// A SQLSTATE alone never proves that a terminal decision was saved.
+		// Leave the delivery unacknowledged on every ambiguous persistence error.
 		return err
 	}
 

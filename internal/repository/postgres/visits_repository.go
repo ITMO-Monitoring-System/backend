@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"monitoring_backend/internal/domain"
@@ -28,11 +29,12 @@ func (v *lectureVisitsRepository) GetRunObservations(ctx context.Context, teache
 
 	result := visits.RunObservations{LectureID: lectureID, RunID: runID, Items: []ws.UserVisitsLectureResponse{}}
 	err = tx.QueryRow(ctx, `
-		SELECT CASE WHEN r.interrupted THEN 'interrupted' WHEN r.finished THEN 'completed' ELSE 'running' END
+		SELECT CASE WHEN r.interrupted THEN 'interrupted' WHEN r.finished THEN 'completed' ELSE 'running' END,
+            (SELECT count(*) FROM visits.observation_outcomes o WHERE o.lecture_id=r.lecture_id AND o.run_id=r.run_id AND o.outcome='rejected')
 		FROM universities_data.lecture_runs r
 		JOIN universities_data.lectures l ON l.id = r.lecture_id
 		WHERE l.id = $1 AND l.teacher_id = $2 AND r.run_id = $3
-	`, lectureID, teacherISU, runID).Scan(&result.State)
+	`, lectureID, teacherISU, runID).Scan(&result.State, &result.RejectedCount)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -76,6 +78,83 @@ func NewLectureVisitsRepository(db *pgxpool.Pool) *lectureVisitsRepository {
 	}
 }
 
+// reserveObservation serializes redeliveries of a v1 request on its unique key.
+// The row remains invisible until the transaction containing the visit commits.
+// Legacy producers can send a UUID without registering a drain.
+func reserveObservation(ctx context.Context, tx pgx.Tx, visit domain.LectureVisit) (bool, *domain.RecordedObservation, error) {
+	var finished, interrupted bool
+	err := tx.QueryRow(ctx, `SELECT finished,interrupted FROM universities_data.lecture_runs
+        WHERE lecture_id=$1 AND run_id=$2 AND drain_version=1 FOR KEY SHARE`, visit.LectureID, visit.RunID).Scan(&finished, &interrupted)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Never reinterpret a mismatched drain key as a legacy result.
+		var protected bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM universities_data.lecture_runs
+            WHERE drain_version=1 AND (run_id=$2 OR (lecture_id=$1 AND NOT finished)))`,
+			visit.LectureID, visit.RunID).Scan(&protected); err != nil {
+			return false, nil, err
+		}
+		if protected || visit.InvalidResult {
+			return false, nil, domain.ErrInvalidObservationRun
+		}
+		return false, nil, nil
+	}
+	if err != nil {
+		return false, nil, err
+	}
+	if visit.RequestID == "" || interrupted {
+		return false, nil, domain.ErrInvalidObservationRun
+	}
+	if !finished {
+		tag, err := tx.Exec(ctx, `INSERT INTO visits.observation_outcomes (lecture_id,run_id,request_id,outcome)
+            VALUES ($1,$2,$3,'committed') ON CONFLICT DO NOTHING`, visit.LectureID, visit.RunID, visit.RequestID)
+		if err != nil {
+			return false, nil, err
+		}
+		if tag.RowsAffected() != 0 {
+			return true, nil, nil
+		}
+	}
+	// A user deletion may already have cascaded through BOTH attendance tables.
+	// The durable outcome always wins, even if a replay supplies a different student.
+	result := &domain.RecordedObservation{RunID: visit.RunID, Duplicate: true}
+	err = tx.QueryRow(ctx, `SELECT coalesce(reason,'') FROM visits.observation_outcomes
+        WHERE lecture_id=$1 AND run_id=$2 AND request_id=$3`, visit.LectureID, visit.RunID, visit.RequestID).Scan(&result.RejectionReason)
+	if finished && errors.Is(err, pgx.ErrNoRows) {
+		return false, nil, domain.ErrInvalidObservationRun
+	}
+	if err != nil || result.RejectionReason != "" {
+		return true, result, err
+	}
+	// Retain the original return value on a replay while the observation
+	// exists. A subsequent cascade leaves only the durable receipt.
+	stored, err := readObservation(ctx, tx, visit, visit.RequestID, true)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true, result, nil
+	}
+	return true, stored, err
+}
+
+func rejectObservation(ctx context.Context, tx pgx.Tx, visit domain.LectureVisit, reason string) (*domain.RecordedObservation, error) {
+	tag, err := tx.Exec(ctx, `UPDATE visits.observation_outcomes SET outcome='rejected',reason=$4
+        WHERE lecture_id=$1 AND run_id=$2 AND request_id=$3`, visit.LectureID, visit.RunID, visit.RequestID, reason)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() != 1 {
+		return nil, errors.New("missing outcome reservation")
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return &domain.RecordedObservation{RunID: visit.RunID, RejectionReason: reason}, nil
+}
+
+func missingStudent(err error) bool {
+	var e *pgconn.PgError
+	return errors.As(err, &e) && e.Code == "23503" && e.SchemaName == "visits" &&
+		e.TableName == "lectures_visiting" && e.ConstraintName == "lectures_visiting_user_id_fkey"
+}
+
 // Add returns the committed attendance ID and observation, including on redelivery.
 func (v *lectureVisitsRepository) Add(ctx context.Context, visit domain.LectureVisit) (*domain.RecordedObservation, error) {
 	tx, err := v.db.Begin(ctx)
@@ -84,9 +163,25 @@ func (v *lectureVisitsRepository) Add(ctx context.Context, visit domain.LectureV
 	}
 	defer tx.Rollback(ctx)
 
+	protected := false
 	if visit.RunID == "" {
 		visit.RunID, err = activeAttendanceRun(ctx, tx, visit.LectureID)
 		if err != nil {
+			return nil, err
+		}
+	} else {
+		var replay *domain.RecordedObservation
+		protected, replay, err = reserveObservation(ctx, tx, visit)
+		if err != nil || replay != nil {
+			return replay, err
+		}
+	}
+	if protected {
+		if visit.InvalidResult {
+			return rejectObservation(ctx, tx, visit, "invalid_result")
+		}
+		// Keep the reservation but roll back the failed insert before recording a refusal.
+		if _, err = tx.Exec(ctx, "SAVEPOINT attendance_insert"); err != nil {
 			return nil, err
 		}
 	}
@@ -94,6 +189,15 @@ func (v *lectureVisitsRepository) Add(ctx context.Context, visit domain.LectureV
         VALUES ($1, $2, $3, $4)
         ON CONFLICT (run_id, user_id) DO UPDATE SET date = EXCLUDED.date
         WHERE v.lecture_id = EXCLUDED.lecture_id AND v.date > EXCLUDED.date`, visit.LectureID, visit.UserID, visit.Date, visit.RunID)
+	if missingStudent(err) {
+		if !protected {
+			return nil, domain.ErrInvalidObservationRun
+		}
+		if _, err = tx.Exec(ctx, "ROLLBACK TO SAVEPOINT attendance_insert"); err != nil {
+			return nil, err
+		}
+		return rejectObservation(ctx, tx, visit, "student_missing")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -109,9 +213,24 @@ func (v *lectureVisitsRepository) Add(ctx context.Context, visit domain.LectureV
 		return nil, err
 	}
 
+	result, err := readObservation(ctx, tx, visit, requestID, duplicate)
+	if err != nil {
+		return nil, err
+	}
+	if duplicate {
+		// Roll back the tentative mark, including a conflicting person or an earlier timestamp.
+		return result, nil
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func readObservation(ctx context.Context, tx pgx.Tx, visit domain.LectureVisit, requestID string, duplicate bool) (*domain.RecordedObservation, error) {
 	result := &domain.RecordedObservation{RunID: visit.RunID, Duplicate: duplicate}
 	var storedLectureID int64
-	err = tx.QueryRow(ctx, `SELECT v.id, v.lecture_id, o.observed_at,
+	err := tx.QueryRow(ctx, `SELECT v.id, v.lecture_id, o.observed_at,
         (SELECT latest.observed_at FROM visits.lecture_observations latest
          WHERE latest.run_id = o.run_id AND latest.user_id = o.user_id ORDER BY latest.observed_at DESC LIMIT 1),
         u.isu, u.last_name, u.first_name, u.patronymic, sg.group_code
@@ -128,13 +247,6 @@ func (v *lectureVisitsRepository) Add(ctx context.Context, visit domain.LectureV
 	if storedLectureID != visit.LectureID {
 		return nil, fmt.Errorf("%w: request belongs to a different lecture", domain.ErrInvalidObservationRun)
 	}
-	if duplicate {
-		// Roll back the tentative mark, including a conflicting person or an earlier timestamp.
-		return result, nil
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, err
-	}
 	return result, nil
 }
 
@@ -146,7 +258,7 @@ func activeAttendanceRun(ctx context.Context, tx pgx.Tx, lectureID int64) (strin
 		return "", err
 	}
 	rows, err := tx.Query(ctx, `SELECT COALESCE(NULLIF(run_id, ''), legacy_attendance_run_id::text)
-        FROM universities_data.lecture_runs WHERE lecture_id = $1 AND NOT finished LIMIT 2`, lectureID)
+        FROM universities_data.lecture_runs WHERE lecture_id = $1 AND NOT finished AND drain_version=0 LIMIT 2`, lectureID)
 	if err != nil {
 		return "", err
 	}
