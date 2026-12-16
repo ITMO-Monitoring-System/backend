@@ -18,6 +18,7 @@ type LectureVisit struct {
 var ErrInvalidObservationRun = errors.New("invalid observation run")
 
 type RecordedObservation struct {
+	RequestID       string
 	AttendanceID    int64
 	RunID           string
 	ObservedAt      time.Time

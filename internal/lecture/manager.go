@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
+	"time"
 
 	"monitoring_backend/internal/domain"
 	"monitoring_backend/internal/http/middleware"
@@ -29,10 +29,57 @@ type lectureLookup interface {
 }
 
 type resultConsumer struct {
-	queue      string
-	runs       map[string]struct{}
-	cancel     context.CancelFunc
-	subscribed atomic.Bool
+	queue  string
+	runs   map[string]struct{}
+	cancel context.CancelFunc
+	done   <-chan struct{}
+
+	statusMu   sync.Mutex
+	subscribed bool
+	reported   bool // Distinguish the first connection attempt from a disconnect.
+	changed    chan struct{}
+}
+
+func (c *resultConsumer) status() (bool, <-chan struct{}) {
+	c.statusMu.Lock()
+	defer c.statusMu.Unlock()
+	return c.subscribed, c.changed
+}
+
+func (c *resultConsumer) disconnected() bool {
+	c.statusMu.Lock()
+	defer c.statusMu.Unlock()
+	return c.reported && !c.subscribed
+}
+
+func (c *resultConsumer) setStatus(ready bool) {
+	c.statusMu.Lock()
+	defer c.statusMu.Unlock()
+	c.reported = true
+	c.subscribed = ready
+	close(c.changed)
+	c.changed = make(chan struct{})
+}
+
+// The recognizer allows two seconds for registration. Leave the worker alive
+// for reconnect and a retry of the same run if the first attempt fails.
+func (c *resultConsumer) awaitSubscription(ctx context.Context) {
+	ready, changed := c.status()
+	if ready {
+		return
+	}
+	select {
+	case <-changed:
+	case <-c.done:
+	case <-ctx.Done():
+	case <-time.After(1500 * time.Millisecond):
+	}
+}
+
+func (c *resultConsumer) stop() {
+	c.cancel()
+	// No declaration may still be in flight when cleanup is acknowledged.
+	<-c.done
 }
 
 type Manager struct {
@@ -113,6 +160,7 @@ func (m *Manager) StartLecture(w http.ResponseWriter, r *http.Request) {
 // @Failure 401 {string} string "Authorization required"
 // @Failure 403 {object} response.ErrorResponse "Lecture owner only"
 // @Failure 404 {object} response.ErrorResponse "Lecture not found"
+// @Failure 503 {object} response.ErrorResponse "Results subscription unavailable"
 // @Security BearerAuth
 // @Router /api/lecture/start [post]
 func (m *Manager) StartOwnedLecture(w http.ResponseWriter, r *http.Request) {
@@ -150,11 +198,23 @@ func (m *Manager) startLecture(w http.ResponseWriter, r *http.Request, requireOw
 		return
 	}
 	if req.DrainVersion == drainVersion {
-		defer m.mu.Unlock()
-		m.startDrain(w, r, req)
-		return
-	}
-	if err := m.lectures.SetRunFinished(r.Context(), req.LectureID, req.RunID, false); err != nil {
+		if m.drains == nil {
+			m.mu.Unlock()
+			response.WriteError(w, http.StatusServiceUnavailable, "lecture_drain_unavailable")
+			return
+		}
+		completed, err := m.drains.StartDrainRun(r.Context(), req.LectureID, req.RunID, req.Queue)
+		if err != nil {
+			m.mu.Unlock()
+			writeDrainError(w, err)
+			return
+		}
+		if completed {
+			m.mu.Unlock()
+			writeDrainRegistration(w, true)
+			return
+		}
+	} else if err := m.lectures.SetRunFinished(r.Context(), req.LectureID, req.RunID, false); err != nil {
 		m.mu.Unlock()
 		if errors.Is(err, domain.ErrLectureRunFinished) {
 			response.WriteJSON(w, http.StatusOK, "Run already finished")
@@ -163,27 +223,62 @@ func (m *Manager) startLecture(w http.ResponseWriter, r *http.Request, requireOw
 		response.WriteError(w, http.StatusServiceUnavailable, "could not save lecture start")
 		return
 	}
-	if ok {
-		current.runs[req.RunID] = struct{}{}
-		m.mu.Unlock()
-		response.WriteJSON(w, http.StatusOK, "Consumer already running")
-		return
+	if !ok {
+		current = m.startConsumer(req.LectureID, req.Queue)
+	} else if current.disconnected() {
+		// Background reconnects are passive after a successful declaration.
+		// A new, DB-confirmed registration authorizes a fresh declaration:
+		// a restarted v1 publisher waits for our response before it starts.
+		runs := current.runs
+		current.stop()
+		current = m.startConsumer(req.LectureID, req.Queue)
+		current.runs = runs
 	}
-	current = m.startConsumer(req.LectureID, req.Queue)
 	current.runs[req.RunID] = struct{}{}
 	m.mu.Unlock()
 
-	response.WriteJSON(w, http.StatusOK, "Consumer started")
+	// Do not block unrelated lectures or a concurrent stop on broker I/O.
+	current.awaitSubscription(r.Context())
+	m.mu.Lock()
+	_, tracked := current.runs[req.RunID]
+	ready, _ := current.status()
+	active := tracked && m.running[req.LectureID] == current && ready
+	m.mu.Unlock()
+	if !active || r.Context().Err() != nil {
+		response.WriteError(w, http.StatusServiceUnavailable, "lecture_subscription_unavailable")
+		return
+	}
+	if req.DrainVersion == drainVersion {
+		writeDrainRegistration(w, false)
+	} else if ok {
+		response.WriteJSON(w, http.StatusOK, "Consumer already running")
+	} else {
+		response.WriteJSON(w, http.StatusOK, "Consumer started")
+	}
 }
 
 // The caller holds m.mu. Each subscription owns its readiness flag, so a late
 // disconnect from a canceled worker cannot clear its replacement's readiness.
 func (m *Manager) startConsumer(lectureID int64, queue string) *resultConsumer {
 	ctx, cancel := context.WithCancel(context.Background())
-	current := &resultConsumer{queue: queue, runs: make(map[string]struct{}), cancel: cancel}
+	done := make(chan struct{})
+	current := &resultConsumer{
+		queue: queue, runs: make(map[string]struct{}), cancel: cancel,
+		done: done, changed: make(chan struct{}),
+	}
 	m.running[lectureID] = current
-	slog.Info("lecture_consumer_started", "service", "backend", "event", "lecture_consumer_started", "lecture_id", lectureID, "queue", queue)
-	go m.consume(ctx, queue, lectureID, current.subscribed.Store)
+	go func() {
+		defer close(done)
+		m.consume(ctx, queue, lectureID, func(ready bool) {
+			if ready && ctx.Err() != nil {
+				return
+			}
+			current.setStatus(ready)
+			if ready {
+				slog.Info("lecture_consumer_started", "service", "backend", "event", "lecture_consumer_started", "lecture_id", lectureID, "queue", queue)
+			}
+		})
+	}()
 	return current
 }
 
@@ -247,7 +342,7 @@ func (m *Manager) releaseRun(lectureID int64, runID string) {
 	}
 	delete(current.runs, runID)
 	if len(current.runs) == 0 {
-		current.cancel()
+		current.stop()
 		delete(m.running, lectureID)
 		slog.Info("lecture_consumer_stopped", "service", "backend", "event", "lecture_consumer_stopped", "lecture_id", lectureID)
 	}

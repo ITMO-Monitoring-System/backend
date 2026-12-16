@@ -162,6 +162,8 @@ definitions:
         type: string
       teacher_id:
         type: string
+      time_zone:
+        type: string
     type: object
   lecture.LectureResponse:
     properties:
@@ -199,12 +201,18 @@ definitions:
         type: string
       teacher_id:
         type: string
+      time_zone:
+        type: string
     type: object
   lecture.StartLectureRequest:
     properties:
+      drain_version:
+        type: integer
       lecture_id:
         type: integer
       queue:
+        type: string
+      run_id:
         type: string
     type: object
   lecture.StopLectureRequest:
@@ -348,8 +356,29 @@ definitions:
     type: object
   visits.GetLectureGroupStudentsResponse:
     properties:
+      actual_duration_us:
+        type: integer
+        x-nullable: true
+      assessment:
+        enum:
+        - not_started
+        - provisional
+        - incomplete
+        - final
+        type: string
+      duration_minutes:
+        type: integer
+      gap_seconds:
+        example: 900
+        type: integer
       group_code:
         type: string
+      interrupted_count:
+        type: integer
+      issues:
+        items:
+          type: string
+        type: array
       items:
         items:
           $ref: '#/definitions/visits.StudentOnLectureItem'
@@ -358,18 +387,82 @@ definitions:
         type: integer
       meta:
         $ref: '#/definitions/visits.PageMeta'
+      outside_bounds_count:
+        type: integer
+      outside_count:
+        type: integer
+      rejected_count:
+        type: integer
+      server_now:
+        format: date-time
+        type: string
+      state:
+        enum:
+        - scheduled
+        - running
+        - stopping
+        - completed
+        - interrupted
+        type: string
+      time_zone:
+        example: Europe/Moscow
+        type: string
     type: object
   visits.GetLectureGroupsResponse:
     properties:
+      actual_duration_us:
+        type: integer
+        x-nullable: true
+      assessment:
+        enum:
+        - not_started
+        - provisional
+        - incomplete
+        - final
+        type: string
+      duration_minutes:
+        type: integer
+      gap_seconds:
+        example: 900
+        type: integer
       groups:
         items:
           $ref: '#/definitions/visits.GroupItem'
         type: array
+      interrupted_count:
+        type: integer
+      issues:
+        items:
+          type: string
+        type: array
       lecture_id:
         type: integer
+      outside_bounds_count:
+        type: integer
+      outside_count:
+        type: integer
+      rejected_count:
+        type: integer
+      server_now:
+        format: date-time
+        type: string
+      state:
+        enum:
+        - scheduled
+        - running
+        - stopping
+        - completed
+        - interrupted
+        type: string
+      time_zone:
+        example: Europe/Moscow
+        type: string
     type: object
   visits.GetStudentLecturesBySubjectResponse:
     properties:
+      gap_seconds:
+        example: 900
+        type: integer
       isu:
         type: string
       items:
@@ -378,17 +471,26 @@ definitions:
         type: array
       meta:
         $ref: '#/definitions/visits.PageMeta'
+      server_now:
+        format: date-time
+        type: string
       subject_id:
         type: integer
     type: object
   visits.GetTeacherLecturesResponse:
     properties:
+      gap_seconds:
+        example: 900
+        type: integer
       items:
         items:
           $ref: '#/definitions/visits.TeacherLectureItem'
         type: array
       meta:
         $ref: '#/definitions/visits.PageMeta'
+      server_now:
+        format: date-time
+        type: string
       subject_id:
         type: integer
       teacher_isu:
@@ -419,14 +521,48 @@ definitions:
     type: object
   visits.LectureAttendanceItem:
     properties:
-      date:
-        description: RFC3339
+      actual_duration_us:
+        type: integer
+        x-nullable: true
+      assessment:
+        enum:
+        - not_started
+        - provisional
+        - incomplete
+        - final
         type: string
+      date:
+        type: string
+      detection_count:
+        type: integer
+      duration_minutes:
+        type: integer
+      issues:
+        items:
+          type: string
+        type: array
+      last_seen_at:
+        format: date-time
+        type: string
+        x-nullable: true
       lecture_id:
         type: integer
       present_seconds:
         type: integer
+      present_us:
+        type: integer
+      state:
+        enum:
+        - scheduled
+        - running
+        - stopping
+        - completed
+        - interrupted
+        type: string
       teacher_isu:
+        type: string
+      time_zone:
+        example: Europe/Moscow
         type: string
     type: object
   visits.PageMeta:
@@ -440,15 +576,23 @@ definitions:
     type: object
   visits.StudentOnLectureItem:
     properties:
+      detection_count:
+        type: integer
       first_name:
         type: string
       isu:
         type: string
       last_name:
         type: string
+      last_seen_at:
+        format: date-time
+        type: string
+        x-nullable: true
       patronymic:
         type: string
       present_seconds:
+        type: integer
+      present_us:
         type: integer
     type: object
   visits.SubjectDTO:
@@ -460,36 +604,216 @@ definitions:
     type: object
   visits.TeacherLectureItem:
     properties:
-      date:
-        description: RFC3339
-        type: string
-      lecture_id:
+      actual_duration_us:
         type: integer
-    type: object
-  visits.TeacherReport:
-    type: object
-    properties:
-      items:
-        type: array
-        items:
-          $ref: '#/definitions/visits.AttendanceRow'
-      lectures:
-        type: array
-        items:
-          $ref: '#/definitions/visits.ReportLecture'
-  visits.ReportLecture:
-    type: object
-    properties:
+        x-nullable: true
+      assessment:
+        enum:
+        - not_started
+        - provisional
+        - incomplete
+        - final
+        type: string
       date:
         type: string
-      groups:
-        type: array
+      duration_minutes:
+        type: integer
+      interrupted_count:
+        type: integer
+      issues:
         items:
           type: string
+        type: array
       lecture_id:
         type: integer
-  visits.AttendanceRow:
+      outside_bounds_count:
+        type: integer
+      outside_count:
+        type: integer
+      rejected_count:
+        type: integer
+      state:
+        enum:
+        - scheduled
+        - running
+        - stopping
+        - completed
+        - interrupted
+        type: string
+      time_zone:
+        example: Europe/Moscow
+        type: string
     type: object
+  visits.JournalRun:
+    properties:
+      drain_requested_at:
+        format: date-time
+        type: string
+        x-nullable: true
+      interrupted_at:
+        format: date-time
+        type: string
+        x-nullable: true
+      run_id:
+        format: uuid
+        type: string
+      started_at:
+        format: date-time
+        type: string
+    type: object
+  visits.LectureJournal:
+    properties:
+      actual_duration_us:
+        type: integer
+        x-nullable: true
+      assessment:
+        enum:
+        - not_started
+        - provisional
+        - incomplete
+        - final
+        type: string
+      duration_minutes:
+        type: integer
+      gap_seconds:
+        example: 900
+        type: integer
+      groups:
+        items:
+          type: string
+        type: array
+      interrupted_count:
+        type: integer
+      issues:
+        items:
+          type: string
+        type: array
+      items:
+        items:
+          $ref: '#/definitions/visits.AttendanceRow'
+        type: array
+      lecture_id:
+        type: integer
+      outside_bounds_count:
+        type: integer
+      outside_count:
+        type: integer
+      rejected_count:
+        type: integer
+      run:
+        allOf:
+        - $ref: '#/definitions/visits.JournalRun'
+        x-nullable: true
+      run_count:
+        type: integer
+      scheduled_at:
+        format: date-time
+        type: string
+      scope:
+        enum:
+        - lecture
+        - run
+        type: string
+      server_now:
+        format: date-time
+        type: string
+      state:
+        enum:
+        - scheduled
+        - running
+        - stopping
+        - completed
+        - interrupted
+        type: string
+      subject_id:
+        type: integer
+      subject_name:
+        type: string
+      time_zone:
+        example: Europe/Moscow
+        type: string
+    type: object
+  visits.TeacherReport:
+    properties:
+      custom_gap:
+        type: boolean
+      gap_seconds:
+        example: 900
+        type: integer
+      items:
+        items:
+          $ref: '#/definitions/visits.AttendanceRow'
+        type: array
+      lectures:
+        items:
+          $ref: '#/definitions/visits.ReportLecture'
+        type: array
+      server_now:
+        format: date-time
+        type: string
+    type: object
+  visits.ReportLecture:
+    properties:
+      actual_duration_us:
+        type: integer
+        x-nullable: true
+      assessment:
+        enum:
+        - not_started
+        - provisional
+        - incomplete
+        - final
+        type: string
+      date:
+        type: string
+      duration_minutes:
+        type: integer
+      groups:
+        items:
+          type: string
+        type: array
+      interrupted_count:
+        type: integer
+      issues:
+        items:
+          type: string
+        type: array
+      lecture_id:
+        type: integer
+      outside_bounds_count:
+        type: integer
+      outside_count:
+        type: integer
+      rejected_count:
+        type: integer
+      state:
+        enum:
+        - scheduled
+        - running
+        - stopping
+        - completed
+        - interrupted
+        type: string
+      time_zone:
+        example: Europe/Moscow
+        type: string
+    type: object
+  visits.RunObservations:
+    properties:
+      lecture_id:
+        type: integer
+      observations:
+        items:
+          $ref: '#/definitions/ws.UserVisitsLectureResponse'
+        type: array
+      rejected_count:
+        type: integer
+      run_id:
+        type: string
+      state:
+        type: string
+    type: object
+  visits.AttendanceRow:
     properties:
       detection_count:
         type: integer
@@ -501,12 +825,50 @@ definitions:
         type: string
       last_name:
         type: string
+      last_seen_at:
+        format: date-time
+        type: string
+        x-nullable: true
       lecture_id:
         type: integer
       patronymic:
         type: string
+        x-nullable: true
       present_seconds:
         type: integer
+      present_us:
+        type: integer
+    type: object
+  ws.UserResponse:
+    properties:
+      isu:
+        type: string
+      last_name:
+        type: string
+      name:
+        type: string
+      patronymic:
+        type: string
+    type: object
+  ws.UserVisitsLectureResponse:
+    properties:
+      attendance_id:
+        type: integer
+      group:
+        type: string
+      last_seen_at:
+        type: string
+      lecture_id:
+        type: integer
+      observed_at:
+        type: string
+      request_id:
+        type: string
+      run_id:
+        type: string
+      user:
+        $ref: '#/definitions/ws.UserResponse'
+    type: object
 info:
   contact: {}
   description: Backend for lecture monitoring via RabbitMQ and WebSocket
@@ -1095,6 +1457,10 @@ paths:
             $ref: '#/definitions/response.ErrorResponse'
         "404":
           description: Lecture not found
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "503":
+          description: Results subscription unavailable
           schema:
             $ref: '#/definitions/response.ErrorResponse'
       security:
@@ -1752,39 +2118,40 @@ paths:
   /api/teachers/{isu}/lectures:
     get:
       parameters:
-        - description: Teacher ISU
-          in: path
-          name: isu
-          required: true
-          type: string
-        - description: RFC3339 start time
-          in: query
-          name: from
-          type: string
-        - description: RFC3339 end time
-          in: query
-          name: to
-          type: string
+      - description: Teacher ISU
+        in: path
+        name: isu
+        required: true
+        type: string
+      - description: Inclusive start (RFC3339 or YYYY-MM-DD in each lecture's time
+          zone)
+        in: query
+        name: from
+        type: string
+      - description: Inclusive end (RFC3339 or YYYY-MM-DD in each lecture's time zone)
+        in: query
+        name: to
+        type: string
       produces:
-        - application/json
+      - application/json
       responses:
-        '200':
+        "200":
           description: OK
           schema:
             items:
               $ref: '#/definitions/lecture.LectureListItemResponse'
             type: array
-        '400':
+        "400":
           description: Bad Request
           schema:
             $ref: '#/definitions/response.ErrorResponse'
-        '500':
+        "500":
           description: Internal Server Error
           schema:
             $ref: '#/definitions/response.ErrorResponse'
       summary: List lectures by teacher
       tags:
-        - lectures
+      - lectures
   /api/teachers/{isu}/practices:
     get:
       parameters:
@@ -2016,7 +2383,8 @@ paths:
       consumes:
       - application/json
       description: Возвращает лекции по предмету (сортировка по дате) и время присутствия
-        студента на каждой лекции (секунды). ISU берётся из JWT.
+        студента на каждой лекции (секунды). ISU берётся из JWT. Разрыв всегда 900
+        с. Старый параметр gap_seconds игнорируется.
       parameters:
       - description: ID предмета
         in: path
@@ -2027,7 +2395,8 @@ paths:
         in: query
         name: date_from
         type: string
-      - description: Конец периода (RFC3339 или YYYY-MM-DD)
+      - description: Конец периода (RFC3339 исключительно или YYYY-MM-DD включительно
+          в зоне занятия)
         in: query
         name: date_to
         type: string
@@ -2043,11 +2412,6 @@ paths:
         in: query
         name: page_size
         type: integer
-      - description: Максимальный разрыв между снапшотами для склейки (сек), по умолчанию
-          120
-        in: query
-        name: gap_seconds
-        type: integer
       produces:
       - application/json
       responses:
@@ -2056,15 +2420,19 @@ paths:
           schema:
             $ref: '#/definitions/visits.GetStudentLecturesBySubjectResponse'
         "400":
-          description: Bad request
+          description: Bad Request
           schema:
             $ref: '#/definitions/response.ErrorResponse'
         "401":
           description: Unauthorized
           schema:
             $ref: '#/definitions/response.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
         "500":
-          description: Internal error
+          description: Internal Server Error
           schema:
             $ref: '#/definitions/response.ErrorResponse'
       security:
@@ -2109,7 +2477,8 @@ paths:
       consumes:
       - application/json
       description: Возвращает студентов выбранной группы на выбранной лекции и сколько
-        секунд каждый присутствовал. Пагинация есть, фильтров/сортировок нет.
+        секунд каждый присутствовал. Разрыв всегда 900 с. Старый параметр gap_seconds
+        игнорируется.
       parameters:
       - description: ID лекции
         in: path
@@ -2129,11 +2498,6 @@ paths:
         in: query
         name: page_size
         type: integer
-      - description: Максимальный разрыв между снапшотами для склейки (сек), по умолчанию
-          120
-        in: query
-        name: gap_seconds
-        type: integer
       produces:
       - application/json
       responses:
@@ -2142,15 +2506,23 @@ paths:
           schema:
             $ref: '#/definitions/visits.GetLectureGroupStudentsResponse'
         "400":
-          description: Bad request
+          description: Bad Request
           schema:
             $ref: '#/definitions/response.ErrorResponse'
         "401":
           description: Unauthorized
           schema:
             $ref: '#/definitions/response.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
         "500":
-          description: Internal error
+          description: Internal Server Error
           schema:
             $ref: '#/definitions/response.ErrorResponse'
       security:
@@ -2178,15 +2550,23 @@ paths:
           schema:
             $ref: '#/definitions/visits.GetLectureGroupsResponse'
         "400":
-          description: Bad request
+          description: Bad Request
           schema:
             $ref: '#/definitions/response.ErrorResponse'
         "401":
           description: Unauthorized
           schema:
             $ref: '#/definitions/response.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
         "500":
-          description: Internal error
+          description: Internal Server Error
           schema:
             $ref: '#/definitions/response.ErrorResponse'
       security:
@@ -2210,7 +2590,8 @@ paths:
         in: query
         name: date_from
         type: string
-      - description: Конец периода (RFC3339 или YYYY-MM-DD)
+      - description: Конец периода (RFC3339 исключительно или YYYY-MM-DD включительно
+          в зоне занятия)
         in: query
         name: date_to
         type: string
@@ -2234,20 +2615,119 @@ paths:
           schema:
             $ref: '#/definitions/visits.GetTeacherLecturesResponse'
         "400":
-          description: Bad request
+          description: Bad Request
           schema:
             $ref: '#/definitions/response.ErrorResponse'
         "401":
           description: Unauthorized
           schema:
             $ref: '#/definitions/response.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
         "500":
-          description: Internal error
+          description: Internal Server Error
           schema:
             $ref: '#/definitions/response.ErrorResponse'
       security:
       - BearerAuth: []
       summary: Лекции преподавателя по предмету
+      tags:
+      - visits
+  /api/visits/teacher/lectures/{lecture_id}/journal:
+    get:
+      description: Возвращает текущий состав назначенных групп и отметки по всем запускам
+        лекции или одному запуску. Учитывает интервалы до 900 секунд включительно.
+        Доступен владельцу даже до начала лекции.
+      parameters:
+      - description: ID лекции
+        in: path
+        name: lecture_id
+        required: true
+        type: integer
+      - description: UUID одного запуска этой лекции
+        format: uuid
+        in: query
+        name: run_id
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/visits.LectureJournal'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Журнал лекции преподавателя
+      tags:
+      - visits
+  /api/visits/teacher/lectures/{lecture_id}/runs/{run_id}/observations:
+    get:
+      description: Ключ события состоит из lecture_id, run_id и request_id. Повторные
+        доставки сохраняют этот ключ.
+      parameters:
+      - description: ID лекции
+        in: path
+        name: lecture_id
+        required: true
+        type: integer
+      - description: UUID запуска
+        in: path
+        name: run_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/visits.RunObservations'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/response.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Наблюдения одного запуска лекции преподавателя
       tags:
       - visits
   /api/visits/teacher/subjects:
@@ -2315,56 +2795,57 @@ paths:
       - websocket
   /api/visits/teacher/{subject_id}/report:
     get:
-      security:
-      - BearerAuth: []
-      description: Только свои начавшиеся лекции и текущий состав привязанных групп.
-        Все строки периода без обрезки; для слишком большого отчёта возвращается 400.
+      description: Свои лекции и текущий состав групп. В итог входят только final.
+        Свыше 50 000 строк возвращается 400.
+      parameters:
+      - description: Предмет
+        in: path
+        name: subject_id
+        required: true
+        type: integer
+      - description: Начало периода, RFC3339 или YYYY-MM-DD; по умолчанию 90 дней
+          до конца периода
+        in: query
+        name: date_from
+        type: string
+      - description: 'Конец периода: дата включительно, RFC3339 исключительно; по
+          умолчанию сейчас'
+        in: query
+        name: date_to
+        type: string
+      - description: 'Допустимый разрыв между отметками: 5–900 секунд, по умолчанию
+          900'
+        in: query
+        name: gap_seconds
+        type: integer
       produces:
       - application/json
-      tags:
-      - visits
-      summary: Полный отчёт по посещаемости лекций преподавателя
-      parameters:
-      - type: integer
-        description: Предмет
-        name: subject_id
-        in: path
-        required: true
-      - type: string
-        description: Начало периода, RFC3339 или YYYY-MM-DD; по умолчанию 90 дней назад
-        name: date_from
-        in: query
-      - type: string
-        description: 'Конец периода: дата включительно, RFC3339 исключительно; по умолчанию
-          сейчас'
-        name: date_to
-        in: query
-      - type: integer
-        description: 'Допустимый разрыв между отметками: 5–600 секунд, по умолчанию
-          180'
-        name: gap_seconds
-        in: query
       responses:
-        '200':
+        "200":
           description: OK
           schema:
             $ref: '#/definitions/visits.TeacherReport'
-        '400':
+        "400":
           description: Bad Request
           schema:
             $ref: '#/definitions/response.ErrorResponse'
-        '401':
+        "401":
           description: Unauthorized
           schema:
             $ref: '#/definitions/response.ErrorResponse'
-        '403':
+        "403":
           description: Forbidden
           schema:
             $ref: '#/definitions/response.ErrorResponse'
-        '500':
+        "500":
           description: Internal Server Error
           schema:
             $ref: '#/definitions/response.ErrorResponse'
+      security:
+      - BearerAuth: []
+      summary: Полный отчёт по посещаемости лекций преподавателя
+      tags:
+      - visits
 securityDefinitions:
   BearerAuth:
     description: Enter Bearer followed by the access token.

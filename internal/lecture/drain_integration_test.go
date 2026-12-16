@@ -67,7 +67,7 @@ func TestDrainWaitsForCommittedObservation(t *testing.T) {
 			run := fmt.Sprintf("00000000-0000-4000-8000-%012d", lectureID)
 			observedAt := time.Now().UTC().Truncate(time.Microsecond)
 			queue := fmt.Sprintf("itmo.stop.regression.%d.%d", time.Now().UnixNano(), lectureID)
-			if _, err := ch.QueueDeclare(queue, false, false, false, false, nil); err != nil {
+			if _, err := ch.QueueDeclare(queue, true, false, false, false, nil); err != nil {
 				t.Fatal(err)
 			}
 			defer ch.QueueDelete(queue, false, false, false)

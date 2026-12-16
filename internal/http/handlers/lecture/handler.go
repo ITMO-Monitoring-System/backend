@@ -7,6 +7,7 @@ import (
 
 	"github.com/gorilla/mux"
 
+	"monitoring_backend/internal/domain"
 	httputil "monitoring_backend/internal/http/handlers"
 	"monitoring_backend/internal/http/middleware"
 	"monitoring_backend/internal/http/response"
@@ -168,8 +169,8 @@ func (h *LectureHandler) GetByID(w http.ResponseWriter, r *http.Request) {
 // @Tags         lectures
 // @Produce      json
 // @Param        isu   path   string  true  "Teacher ISU"
-// @Param        from  query  string  false  "RFC3339 start time"
-// @Param        to    query  string  false  "RFC3339 end time"
+// @Param        from  query  string  false  "Inclusive start (RFC3339 or YYYY-MM-DD in each lecture's time zone)"
+// @Param        to    query  string  false  "Inclusive end (RFC3339 or YYYY-MM-DD in each lecture's time zone)"
 // @Success      200  {array}   lecture.LectureListItemResponse
 // @Failure      400  {object}  response.ErrorResponse
 // @Failure      500  {object}  response.ErrorResponse
@@ -183,22 +184,25 @@ func (h *LectureHandler) ListByTeacher(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req := ListLecturesByTeacherRequest{TeacherID: teacherID}
+	q := r.URL.Query()
 	for _, key := range []string{"from", "to"} {
-		if !r.URL.Query().Has(key) {
+		if !q.Has(key) {
 			continue
 		}
-		value, err := httputil.QueryTimeRFC3339(r, key)
-		if err != nil {
-			response.WriteError(w, http.StatusBadRequest, err.Error())
+		value, day, err := domain.ParseLectureDate(q.Get(key))
+		if err != nil || len(q[key]) != 1 {
+			response.WriteError(w, http.StatusBadRequest, "invalid "+key+" (expected RFC3339 or YYYY-MM-DD)")
 			return
 		}
+		bound := &domain.LectureCatalogBound{Time: value, DateOnly: day}
 		if key == "from" {
-			req.From = value
+			req.From = bound
 		} else {
-			req.To = value
+			req.To = bound
 		}
 	}
-	if !req.To.IsZero() && req.To.Before(req.From) {
+	// A mixed pair can only be compared after resolving the lecture's time zone.
+	if req.From != nil && req.To != nil && req.From.DateOnly == req.To.DateOnly && req.To.Time.Before(req.From.Time) {
 		response.WriteError(w, http.StatusBadRequest, "invalid date range")
 		return
 	}

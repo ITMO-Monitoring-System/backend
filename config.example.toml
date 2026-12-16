@@ -15,3 +15,10 @@ ampq_url = ""
 
 [face_upload]
 max_photo_mib = 5
+
+[lecture_time_zones]
+default = "Europe/Moscow"
+
+# Optional overrides. Keys must match lectures.room exactly, including case.
+# [lecture_time_zones.rooms]
+# "<room>" = "Asia/Yekaterinburg"

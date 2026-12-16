@@ -15,7 +15,7 @@ func NewDatasetRepository(db *pgxpool.Pool) *datasetRepository {
 	return &datasetRepository{db}
 }
 
-func (d datasetRepository) Get(ctx context.Context) ([]domain.UserFaces, error) {
+func (d datasetRepository) Get(ctx context.Context) ([]*domain.UserFaces, error) {
 	const selectQuery = `
 		SELECT fi.student_id, fi.left_face_embedding, fi.right_face_embedding, fi.full_face_embedding
 		FROM cores.face_images fi
@@ -26,11 +26,11 @@ func (d datasetRepository) Get(ctx context.Context) ([]domain.UserFaces, error) 
 		return nil, err
 	}
 
-	var users []domain.UserFaces
+	var users []*domain.UserFaces
 
 	defer rows.Close()
 	for rows.Next() {
-		var user domain.UserFaces
+		user := &domain.UserFaces{}
 		err = rows.Scan(
 			&user.User.ISU,
 			&user.LeftFaceEmbedding,

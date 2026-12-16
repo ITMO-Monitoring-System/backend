@@ -57,7 +57,7 @@ type LectureRepository interface {
 	SaveSchedule(context.Context, domain.LectureSchedule) (domain.LectureCatalogItem, error)
 	DeleteOwned(ctx context.Context, id int64, teacherID string) error
 	GetCatalogItem(context.Context, int64) (domain.LectureCatalogItem, error)
-	ListCatalogByTeacher(ctx context.Context, teacherID string, from, to time.Time) ([]domain.LectureCatalogItem, error)
+	ListCatalogByTeacher(ctx context.Context, teacherID string, from, to *domain.LectureCatalogBound) ([]domain.LectureCatalogItem, error)
 	ListCatalogBySubject(ctx context.Context, subjectID int64, from, to time.Time) ([]domain.LectureCatalogItem, error)
 	ListCatalogByGroup(ctx context.Context, groupCode string, from, to time.Time) ([]domain.LectureCatalogItem, error)
 	Create(ctx context.Context, l domain.Lecture) (int64, error)

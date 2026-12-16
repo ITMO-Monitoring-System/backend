@@ -13,6 +13,7 @@ ExecStart=/usr/bin/python3 /opt/itmo-monitoring/deploy/lecture_logs.py --config 
 Restart=always
 RestartSec=3
 UMask=0077
+Environment=SQLITE_TMPDIR=/opt/itmo-monitoring/lecture-logs/.sqlite-tmp
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true

@@ -7,16 +7,21 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"monitoring_backend/internal/config"
 	"monitoring_backend/internal/domain"
 )
 
 type lectureRepository struct {
-	db *pgxpool.Pool
+	db    *pgxpool.Pool
+	zones config.LectureTimeZones
 }
 
-// TODO допроверять
 func NewLectureRepository(db *pgxpool.Pool) LectureRepository {
-	return &lectureRepository{db: db}
+	return NewLectureRepositoryWithTimeZones(db, config.LectureTimeZones{})
+}
+
+func NewLectureRepositoryWithTimeZones(db *pgxpool.Pool, zones config.LectureTimeZones) LectureRepository {
+	return &lectureRepository{db: db, zones: zones}
 }
 
 func (r *lectureRepository) Create(ctx context.Context, l domain.Lecture) (int64, error) {

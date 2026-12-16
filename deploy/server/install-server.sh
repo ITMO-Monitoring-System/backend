@@ -21,7 +21,7 @@ usermod -aG docker itmo-deploy
 install -d -m 0750 "$project_dir"
 chown glass-room-1:itmo-deploy "$project_dir"
 chmod 0750 "$project_dir"
-for name in deploy configs backups models lecture-logs lecture-log-control; do
+for name in deploy configs backups models lecture-logs lecture-logs/.sqlite-tmp lecture-log-control; do
   install -d -o itmo-deploy -g itmo-deploy -m 0700 "$project_dir/$name"
 done
 for name in manage.py watch_updates.py compose.yaml nginx.conf release.json itmo-backup.service itmo-backup.timer itmo-update.service itmo-update.timer lecture_logs.py; do

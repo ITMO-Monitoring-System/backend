@@ -18,6 +18,10 @@ func NewVisitService(repo postgres.LectureVisitRepository) *visitService {
 	return &visitService{repo: repo}
 }
 
+func (s *visitService) GetLectureJournal(ctx context.Context, teacherISU string, lectureID int64, runID string) (*visits.LectureJournal, error) {
+	return s.repo.GetLectureJournal(ctx, teacherISU, lectureID, runID)
+}
+
 func (s *visitService) GetRunObservations(ctx context.Context, teacherISU string, lectureID int64, runID string) (*visits.RunObservations, error) {
 	return s.repo.GetRunObservations(ctx, teacherISU, lectureID, runID)
 }
@@ -31,6 +35,7 @@ func (v *visitService) AddUserVisitsLecture(ctx context.Context, visit domain.Le
 	user := observation.User
 	response := ws.UserVisitsLectureResponse{
 		AttendanceID:    observation.AttendanceID,
+		RequestID:       observation.RequestID,
 		Duplicate:       observation.Duplicate,
 		RejectionReason: observation.RejectionReason,
 		LectureID:       visit.LectureID,
@@ -58,61 +63,37 @@ func (s *visitService) GetVisitedSubjectsByISU(ctx context.Context, isu string) 
 	return s.repo.ListVisitedSubjectsByISU(ctx, isu)
 }
 
-func (s *visitService) GetStudentLecturesBySubject(ctx context.Context, isu string, subjectID int64, filter visits.GetLecturesFilter) ([]visits.LectureAttendance, int, error) {
+func (s *visitService) GetStudentLecturesBySubject(ctx context.Context, isu string, subjectID int64, filter visits.GetLecturesFilter) (visits.GetStudentLecturesBySubjectResponse, error) {
 	isu = strings.TrimSpace(isu)
-	if isu == "" {
-		return nil, 0, fmt.Errorf("isu is empty")
+	if isu == "" || subjectID <= 0 {
+		return visits.GetStudentLecturesBySubjectResponse{}, domain.ErrInvalidInput
 	}
-	if subjectID <= 0 {
-		return nil, 0, fmt.Errorf("invalid subject_id")
-	}
-	return s.repo.ListStudentLecturesBySubject(ctx, isu, subjectID, filter)
+	return s.repo.StudentPage(ctx, isu, subjectID, filter)
 }
 
-func (s *visitService) GetTeacherLecturesBySubject(ctx context.Context, teacherISU string, subjectID int64, filter visits.TeacherLecturesFilter) ([]visits.TeacherLecture, int, error) {
+func (s *visitService) GetTeacherLecturesBySubject(ctx context.Context, teacherISU string, subjectID int64, filter visits.GetLecturesFilter) (visits.GetTeacherLecturesResponse, error) {
 	teacherISU = strings.TrimSpace(teacherISU)
-	if teacherISU == "" {
-		return nil, 0, fmt.Errorf("teacher isu is empty")
-	}
-	if subjectID <= 0 {
-		return nil, 0, fmt.Errorf("invalid subject_id")
+	if teacherISU == "" || subjectID <= 0 {
+		return visits.GetTeacherLecturesResponse{}, domain.ErrInvalidInput
 	}
 	return s.repo.ListTeacherLecturesBySubject(ctx, teacherISU, subjectID, filter)
 }
 
-func (s *visitService) GetLectureGroups(ctx context.Context, teacherISU string, lectureID int64) ([]string, error) {
+func (s *visitService) GetLectureGroups(ctx context.Context, teacherISU string, lectureID int64) (visits.GetLectureGroupsResponse, error) {
 	teacherISU = strings.TrimSpace(teacherISU)
-	if teacherISU == "" {
-		return nil, fmt.Errorf("teacher isu is empty")
-	}
-	if lectureID <= 0 {
-		return nil, fmt.Errorf("invalid lecture_id")
+	if teacherISU == "" || lectureID <= 0 {
+		return visits.GetLectureGroupsResponse{}, domain.ErrInvalidInput
 	}
 	return s.repo.ListLectureGroups(ctx, teacherISU, lectureID)
 }
 
-func (s *visitService) GetLectureGroupStudents(ctx context.Context, teacherISU string, lectureID int64, groupCode string, page int, pageSize int, gapSeconds int) ([]visits.StudentOnLecture, int, error) {
+func (s *visitService) GetLectureGroupStudents(ctx context.Context, teacherISU string, lectureID int64, groupCode string, page, pageSize int) (visits.GetLectureGroupStudentsResponse, error) {
 	teacherISU = strings.TrimSpace(teacherISU)
 	groupCode = strings.TrimSpace(groupCode)
-	if teacherISU == "" {
-		return nil, 0, fmt.Errorf("teacher isu is empty")
+	if teacherISU == "" || lectureID <= 0 || groupCode == "" {
+		return visits.GetLectureGroupStudentsResponse{}, domain.ErrInvalidInput
 	}
-	if lectureID <= 0 {
-		return nil, 0, fmt.Errorf("invalid lecture_id")
-	}
-	if groupCode == "" {
-		return nil, 0, fmt.Errorf("invalid group_code")
-	}
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 {
-		pageSize = 50
-	}
-	if gapSeconds < 1 {
-		gapSeconds = 120
-	}
-	return s.repo.ListLectureGroupStudents(ctx, teacherISU, lectureID, groupCode, page, pageSize, gapSeconds)
+	return s.repo.GroupPage(ctx, teacherISU, lectureID, groupCode, page, pageSize)
 }
 
 func (s *visitService) GetTeacherSubjects(ctx context.Context, teacherISU string) ([]visits.SubjectDTO, error) {

@@ -43,24 +43,7 @@ func validRunID(run string) bool {
 	return id.Scan(run) == nil && id.Valid && id.String() == run
 }
 
-// The caller holds m.mu.
-func (m *Manager) startDrain(w http.ResponseWriter, r *http.Request, req StartLectureRequest) {
-	if m.drains == nil {
-		response.WriteError(w, http.StatusServiceUnavailable, "lecture_drain_unavailable")
-		return
-	}
-	completed, err := m.drains.StartDrainRun(r.Context(), req.LectureID, req.RunID, req.Queue)
-	if err != nil {
-		writeDrainError(w, err)
-		return
-	}
-	if !completed {
-		current := m.running[req.LectureID]
-		if current == nil {
-			current = m.startConsumer(req.LectureID, req.Queue)
-		}
-		current.runs[req.RunID] = struct{}{}
-	}
+func writeDrainRegistration(w http.ResponseWriter, completed bool) {
 	state := "running"
 	if completed {
 		state = "completed"

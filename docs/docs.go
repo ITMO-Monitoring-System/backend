@@ -916,6 +916,12 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/response.ErrorResponse"
                         }
+                    },
+                    "503": {
+                        "description": "Results subscription unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
                     }
                 }
             }
@@ -1929,13 +1935,13 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "RFC3339 start time",
+                        "description": "Inclusive start (RFC3339 or YYYY-MM-DD in each lecture's time zone)",
                         "name": "from",
                         "in": "query"
                     },
                     {
                         "type": "string",
-                        "description": "RFC3339 end time",
+                        "description": "Inclusive end (RFC3339 or YYYY-MM-DD in each lecture's time zone)",
                         "name": "to",
                         "in": "query"
                     }
@@ -2362,7 +2368,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Возвращает лекции по предмету (сортировка по дате) и время присутствия студента на каждой лекции (секунды). ISU берётся из JWT.",
+                "description": "Возвращает лекции по предмету (сортировка по дате) и время присутствия студента на каждой лекции (секунды). ISU берётся из JWT. Разрыв всегда 900 с. Старый параметр gap_seconds игнорируется.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2389,7 +2395,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Конец периода (RFC3339 или YYYY-MM-DD)",
+                        "description": "Конец периода (RFC3339 исключительно или YYYY-MM-DD включительно в зоне занятия)",
                         "name": "date_to",
                         "in": "query"
                     },
@@ -2410,12 +2416,6 @@ const docTemplate = `{
                         "description": "Размер страницы (по умолчанию 20)",
                         "name": "page_size",
                         "in": "query"
-                    },
-                    {
-                        "type": "integer",
-                        "description": "Максимальный разрыв между снапшотами для склейки (сек), по умолчанию 120",
-                        "name": "gap_seconds",
-                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -2426,7 +2426,7 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Bad request",
+                        "description": "Bad Request",
                         "schema": {
                             "$ref": "#/definitions/response.ErrorResponse"
                         }
@@ -2437,8 +2437,156 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.ErrorResponse"
                         }
                     },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
                     "500": {
-                        "description": "Internal error",
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/visits/teacher/lectures/{lecture_id}/journal": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Возвращает текущий состав назначенных групп и отметки по всем запускам лекции или одному запуску. Учитывает интервалы до 900 секунд включительно. Доступен владельцу даже до начала лекции.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "visits"
+                ],
+                "summary": "Журнал лекции преподавателя",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "ID лекции",
+                        "name": "lecture_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "UUID одного запуска этой лекции",
+                        "name": "run_id",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/visits.LectureJournal"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/visits/teacher/lectures/{lecture_id}/runs/{run_id}/observations": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "Ключ события состоит из lecture_id, run_id и request_id. Повторные доставки сохраняют этот ключ.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "visits"
+                ],
+                "summary": "Наблюдения одного запуска лекции преподавателя",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "ID лекции",
+                        "name": "lecture_id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "UUID запуска",
+                        "name": "run_id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/visits.RunObservations"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/response.ErrorResponse"
                         }
@@ -2521,7 +2669,7 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Bad request",
+                        "description": "Bad Request",
                         "schema": {
                             "$ref": "#/definitions/response.ErrorResponse"
                         }
@@ -2532,8 +2680,20 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.ErrorResponse"
                         }
                     },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
                     "500": {
-                        "description": "Internal error",
+                        "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/response.ErrorResponse"
                         }
@@ -2548,7 +2708,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Возвращает студентов выбранной группы на выбранной лекции и сколько секунд каждый присутствовал. Пагинация есть, фильтров/сортировок нет.",
+                "description": "Возвращает студентов выбранной группы на выбранной лекции и сколько секунд каждый присутствовал. Разрыв всегда 900 с. Старый параметр gap_seconds игнорируется.",
                 "consumes": [
                     "application/json"
                 ],
@@ -2585,12 +2745,6 @@ const docTemplate = `{
                         "description": "Размер страницы (по умолчанию 50)",
                         "name": "page_size",
                         "in": "query"
-                    },
-                    {
-                        "type": "integer",
-                        "description": "Максимальный разрыв между снапшотами для склейки (сек), по умолчанию 120",
-                        "name": "gap_seconds",
-                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -2601,7 +2755,7 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Bad request",
+                        "description": "Bad Request",
                         "schema": {
                             "$ref": "#/definitions/response.ErrorResponse"
                         }
@@ -2612,8 +2766,20 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.ErrorResponse"
                         }
                     },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
                     "500": {
-                        "description": "Internal error",
+                        "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/response.ErrorResponse"
                         }
@@ -2655,7 +2821,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Конец периода (RFC3339 или YYYY-MM-DD)",
+                        "description": "Конец периода (RFC3339 исключительно или YYYY-MM-DD включительно в зоне занятия)",
                         "name": "date_to",
                         "in": "query"
                     },
@@ -2686,7 +2852,7 @@ const docTemplate = `{
                         }
                     },
                     "400": {
-                        "description": "Bad request",
+                        "description": "Bad Request",
                         "schema": {
                             "$ref": "#/definitions/response.ErrorResponse"
                         }
@@ -2697,8 +2863,14 @@ const docTemplate = `{
                             "$ref": "#/definitions/response.ErrorResponse"
                         }
                     },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/response.ErrorResponse"
+                        }
+                    },
                     "500": {
-                        "description": "Internal error",
+                        "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/response.ErrorResponse"
                         }
@@ -2733,7 +2905,7 @@ const docTemplate = `{
                         "BearerAuth": []
                     }
                 ],
-                "description": "Только свои начавшиеся лекции и текущий состав привязанных групп. Все строки периода без обрезки; для слишком большого отчёта возвращается 400.",
+                "description": "Свои лекции и текущий состав групп. В итог входят только final. Свыше 50 000 строк возвращается 400.",
                 "produces": [
                     "application/json"
                 ],
@@ -2751,7 +2923,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "string",
-                        "description": "Начало периода, RFC3339 или YYYY-MM-DD; по умолчанию 90 дней назад",
+                        "description": "Начало периода, RFC3339 или YYYY-MM-DD; по умолчанию 90 дней до конца периода",
                         "name": "date_from",
                         "in": "query"
                     },
@@ -2763,7 +2935,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "integer",
-                        "description": "Допустимый разрыв между отметками: 5–600 секунд, по умолчанию 180",
+                        "description": "Допустимый разрыв между отметками: 5–900 секунд, по умолчанию 900",
                         "name": "gap_seconds",
                         "in": "query"
                     }
@@ -3050,6 +3222,9 @@ const docTemplate = `{
                 },
                 "teacher_id": {
                     "type": "string"
+                },
+                "time_zone": {
+                    "type": "string"
                 }
             }
         },
@@ -3106,16 +3281,25 @@ const docTemplate = `{
                 },
                 "teacher_id": {
                     "type": "string"
+                },
+                "time_zone": {
+                    "type": "string"
                 }
             }
         },
         "lecture.StartLectureRequest": {
             "type": "object",
             "properties": {
+                "drain_version": {
+                    "type": "integer"
+                },
                 "lecture_id": {
                     "type": "integer"
                 },
                 "queue": {
+                    "type": "string"
+                },
+                "run_id": {
                     "type": "string"
                 }
             }
@@ -3334,8 +3518,37 @@ const docTemplate = `{
         "visits.GetLectureGroupStudentsResponse": {
             "type": "object",
             "properties": {
+                "actual_duration_us": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "assessment": {
+                    "type": "string",
+                    "enum": [
+                        "not_started",
+                        "provisional",
+                        "incomplete",
+                        "final"
+                    ]
+                },
+                "duration_minutes": {
+                    "type": "integer"
+                },
+                "gap_seconds": {
+                    "type": "integer",
+                    "example": 900
+                },
                 "group_code": {
                     "type": "string"
+                },
+                "interrupted_count": {
+                    "type": "integer"
+                },
+                "issues": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "items": {
                     "type": "array",
@@ -3348,26 +3561,113 @@ const docTemplate = `{
                 },
                 "meta": {
                     "$ref": "#/definitions/visits.PageMeta"
+                },
+                "outside_bounds_count": {
+                    "type": "integer"
+                },
+                "outside_count": {
+                    "type": "integer"
+                },
+                "rejected_count": {
+                    "type": "integer"
+                },
+                "server_now": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "state": {
+                    "type": "string",
+                    "enum": [
+                        "scheduled",
+                        "running",
+                        "stopping",
+                        "completed",
+                        "interrupted"
+                    ]
+                },
+                "time_zone": {
+                    "type": "string",
+                    "example": "Europe/Moscow"
                 }
             }
         },
         "visits.GetLectureGroupsResponse": {
             "type": "object",
             "properties": {
+                "actual_duration_us": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "assessment": {
+                    "type": "string",
+                    "enum": [
+                        "not_started",
+                        "provisional",
+                        "incomplete",
+                        "final"
+                    ]
+                },
+                "duration_minutes": {
+                    "type": "integer"
+                },
+                "gap_seconds": {
+                    "type": "integer",
+                    "example": 900
+                },
                 "groups": {
                     "type": "array",
                     "items": {
                         "$ref": "#/definitions/visits.GroupItem"
                     }
                 },
+                "interrupted_count": {
+                    "type": "integer"
+                },
+                "issues": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "lecture_id": {
                     "type": "integer"
+                },
+                "outside_bounds_count": {
+                    "type": "integer"
+                },
+                "outside_count": {
+                    "type": "integer"
+                },
+                "rejected_count": {
+                    "type": "integer"
+                },
+                "server_now": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "state": {
+                    "type": "string",
+                    "enum": [
+                        "scheduled",
+                        "running",
+                        "stopping",
+                        "completed",
+                        "interrupted"
+                    ]
+                },
+                "time_zone": {
+                    "type": "string",
+                    "example": "Europe/Moscow"
                 }
             }
         },
         "visits.GetStudentLecturesBySubjectResponse": {
             "type": "object",
             "properties": {
+                "gap_seconds": {
+                    "type": "integer",
+                    "example": 900
+                },
                 "isu": {
                     "type": "string"
                 },
@@ -3380,6 +3680,10 @@ const docTemplate = `{
                 "meta": {
                     "$ref": "#/definitions/visits.PageMeta"
                 },
+                "server_now": {
+                    "type": "string",
+                    "format": "date-time"
+                },
                 "subject_id": {
                     "type": "integer"
                 }
@@ -3388,6 +3692,10 @@ const docTemplate = `{
         "visits.GetTeacherLecturesResponse": {
             "type": "object",
             "properties": {
+                "gap_seconds": {
+                    "type": "integer",
+                    "example": 900
+                },
                 "items": {
                     "type": "array",
                     "items": {
@@ -3396,6 +3704,10 @@ const docTemplate = `{
                 },
                 "meta": {
                     "$ref": "#/definitions/visits.PageMeta"
+                },
+                "server_now": {
+                    "type": "string",
+                    "format": "date-time"
                 },
                 "subject_id": {
                     "type": "integer"
@@ -3444,9 +3756,38 @@ const docTemplate = `{
         "visits.LectureAttendanceItem": {
             "type": "object",
             "properties": {
+                "actual_duration_us": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "assessment": {
+                    "type": "string",
+                    "enum": [
+                        "not_started",
+                        "provisional",
+                        "incomplete",
+                        "final"
+                    ]
+                },
                 "date": {
-                    "description": "RFC3339",
                     "type": "string"
+                },
+                "detection_count": {
+                    "type": "integer"
+                },
+                "duration_minutes": {
+                    "type": "integer"
+                },
+                "issues": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "last_seen_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "x-nullable": true
                 },
                 "lecture_id": {
                     "type": "integer"
@@ -3454,8 +3795,25 @@ const docTemplate = `{
                 "present_seconds": {
                     "type": "integer"
                 },
+                "present_us": {
+                    "type": "integer"
+                },
+                "state": {
+                    "type": "string",
+                    "enum": [
+                        "scheduled",
+                        "running",
+                        "stopping",
+                        "completed",
+                        "interrupted"
+                    ]
+                },
                 "teacher_isu": {
                     "type": "string"
+                },
+                "time_zone": {
+                    "type": "string",
+                    "example": "Europe/Moscow"
                 }
             }
         },
@@ -3476,6 +3834,9 @@ const docTemplate = `{
         "visits.StudentOnLectureItem": {
             "type": "object",
             "properties": {
+                "detection_count": {
+                    "type": "integer"
+                },
                 "first_name": {
                     "type": "string"
                 },
@@ -3485,10 +3846,18 @@ const docTemplate = `{
                 "last_name": {
                     "type": "string"
                 },
+                "last_seen_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "x-nullable": true
+                },
                 "patronymic": {
                     "type": "string"
                 },
                 "present_seconds": {
+                    "type": "integer"
+                },
+                "present_us": {
                     "type": "integer"
                 }
             }
@@ -3507,18 +3876,199 @@ const docTemplate = `{
         "visits.TeacherLectureItem": {
             "type": "object",
             "properties": {
+                "actual_duration_us": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "assessment": {
+                    "type": "string",
+                    "enum": [
+                        "not_started",
+                        "provisional",
+                        "incomplete",
+                        "final"
+                    ]
+                },
                 "date": {
-                    "description": "RFC3339",
                     "type": "string"
+                },
+                "duration_minutes": {
+                    "type": "integer"
+                },
+                "interrupted_count": {
+                    "type": "integer"
+                },
+                "issues": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
                 },
                 "lecture_id": {
                     "type": "integer"
+                },
+                "outside_bounds_count": {
+                    "type": "integer"
+                },
+                "outside_count": {
+                    "type": "integer"
+                },
+                "rejected_count": {
+                    "type": "integer"
+                },
+                "state": {
+                    "type": "string",
+                    "enum": [
+                        "scheduled",
+                        "running",
+                        "stopping",
+                        "completed",
+                        "interrupted"
+                    ]
+                },
+                "time_zone": {
+                    "type": "string",
+                    "example": "Europe/Moscow"
+                }
+            }
+        },
+        "visits.JournalRun": {
+            "type": "object",
+            "properties": {
+                "drain_requested_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "x-nullable": true
+                },
+                "interrupted_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "x-nullable": true
+                },
+                "run_id": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "started_at": {
+                    "type": "string",
+                    "format": "date-time"
+                }
+            }
+        },
+        "visits.LectureJournal": {
+            "type": "object",
+            "properties": {
+                "actual_duration_us": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "assessment": {
+                    "type": "string",
+                    "enum": [
+                        "not_started",
+                        "provisional",
+                        "incomplete",
+                        "final"
+                    ]
+                },
+                "duration_minutes": {
+                    "type": "integer"
+                },
+                "gap_seconds": {
+                    "type": "integer",
+                    "example": 900
+                },
+                "groups": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "interrupted_count": {
+                    "type": "integer"
+                },
+                "issues": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/visits.AttendanceRow"
+                    }
+                },
+                "lecture_id": {
+                    "type": "integer"
+                },
+                "outside_bounds_count": {
+                    "type": "integer"
+                },
+                "outside_count": {
+                    "type": "integer"
+                },
+                "rejected_count": {
+                    "type": "integer"
+                },
+                "run": {
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/visits.JournalRun"
+                        }
+                    ],
+                    "x-nullable": true
+                },
+                "run_count": {
+                    "type": "integer"
+                },
+                "scheduled_at": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": [
+                        "lecture",
+                        "run"
+                    ]
+                },
+                "server_now": {
+                    "type": "string",
+                    "format": "date-time"
+                },
+                "state": {
+                    "type": "string",
+                    "enum": [
+                        "scheduled",
+                        "running",
+                        "stopping",
+                        "completed",
+                        "interrupted"
+                    ]
+                },
+                "subject_id": {
+                    "type": "integer"
+                },
+                "subject_name": {
+                    "type": "string"
+                },
+                "time_zone": {
+                    "type": "string",
+                    "example": "Europe/Moscow"
                 }
             }
         },
         "visits.TeacherReport": {
             "type": "object",
             "properties": {
+                "custom_gap": {
+                    "type": "boolean"
+                },
+                "gap_seconds": {
+                    "type": "integer",
+                    "example": 900
+                },
                 "items": {
                     "type": "array",
                     "items": {
@@ -3530,14 +4080,34 @@ const docTemplate = `{
                     "items": {
                         "$ref": "#/definitions/visits.ReportLecture"
                     }
+                },
+                "server_now": {
+                    "type": "string",
+                    "format": "date-time"
                 }
             }
         },
         "visits.ReportLecture": {
             "type": "object",
             "properties": {
+                "actual_duration_us": {
+                    "type": "integer",
+                    "x-nullable": true
+                },
+                "assessment": {
+                    "type": "string",
+                    "enum": [
+                        "not_started",
+                        "provisional",
+                        "incomplete",
+                        "final"
+                    ]
+                },
                 "date": {
                     "type": "string"
+                },
+                "duration_minutes": {
+                    "type": "integer"
                 },
                 "groups": {
                     "type": "array",
@@ -3545,8 +4115,63 @@ const docTemplate = `{
                         "type": "string"
                     }
                 },
+                "interrupted_count": {
+                    "type": "integer"
+                },
+                "issues": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
                 "lecture_id": {
                     "type": "integer"
+                },
+                "outside_bounds_count": {
+                    "type": "integer"
+                },
+                "outside_count": {
+                    "type": "integer"
+                },
+                "rejected_count": {
+                    "type": "integer"
+                },
+                "state": {
+                    "type": "string",
+                    "enum": [
+                        "scheduled",
+                        "running",
+                        "stopping",
+                        "completed",
+                        "interrupted"
+                    ]
+                },
+                "time_zone": {
+                    "type": "string",
+                    "example": "Europe/Moscow"
+                }
+            }
+        },
+        "visits.RunObservations": {
+            "type": "object",
+            "properties": {
+                "lecture_id": {
+                    "type": "integer"
+                },
+                "observations": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/ws.UserVisitsLectureResponse"
+                    }
+                },
+                "rejected_count": {
+                    "type": "integer"
+                },
+                "run_id": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
                 }
             }
         },
@@ -3568,14 +4193,69 @@ const docTemplate = `{
                 "last_name": {
                     "type": "string"
                 },
+                "last_seen_at": {
+                    "type": "string",
+                    "format": "date-time",
+                    "x-nullable": true
+                },
                 "lecture_id": {
                     "type": "integer"
                 },
                 "patronymic": {
-                    "type": "string"
+                    "type": "string",
+                    "x-nullable": true
                 },
                 "present_seconds": {
                     "type": "integer"
+                },
+                "present_us": {
+                    "type": "integer"
+                }
+            }
+        },
+        "ws.UserResponse": {
+            "type": "object",
+            "properties": {
+                "isu": {
+                    "type": "string"
+                },
+                "last_name": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "patronymic": {
+                    "type": "string"
+                }
+            }
+        },
+        "ws.UserVisitsLectureResponse": {
+            "type": "object",
+            "properties": {
+                "attendance_id": {
+                    "type": "integer"
+                },
+                "group": {
+                    "type": "string"
+                },
+                "last_seen_at": {
+                    "type": "string"
+                },
+                "lecture_id": {
+                    "type": "integer"
+                },
+                "observed_at": {
+                    "type": "string"
+                },
+                "request_id": {
+                    "type": "string"
+                },
+                "run_id": {
+                    "type": "string"
+                },
+                "user": {
+                    "$ref": "#/definitions/ws.UserResponse"
                 }
             }
         }

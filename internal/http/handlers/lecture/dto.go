@@ -1,6 +1,10 @@
 package lecture
 
-import "time"
+import (
+	"time"
+
+	"monitoring_backend/internal/domain"
+)
 
 type CreateLectureRequest struct {
 	Date             time.Time `json:"date" validate:"required"`
@@ -18,9 +22,9 @@ type GetLectureByIDRequest struct {
 }
 
 type ListLecturesByTeacherRequest struct {
-	TeacherID string    `validate:"required"`
-	From      time.Time `validate:"required"`
-	To        time.Time `validate:"required"`
+	TeacherID string `validate:"required"`
+	From      *domain.LectureCatalogBound
+	To        *domain.LectureCatalogBound
 }
 
 type ListLecturesBySubjectRequest struct {
@@ -46,6 +50,7 @@ type LectureResponse struct {
 	DepartmentCodes []string  `json:"department_codes"`
 	Status          string    `json:"status"`
 	DurationMinutes int       `json:"duration_minutes"`
+	TimeZone        string    `json:"time_zone"`
 	Room            string    `json:"room"`
 	Camera          string    `json:"camera"`
 	HasAttendance   bool      `json:"has_attendance"`

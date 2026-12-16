@@ -10,6 +10,7 @@ type UserResponse struct {
 }
 
 type UserVisitsLectureResponse struct {
+	RequestID       string       `json:"request_id"`
 	AttendanceID    int64        `json:"attendance_id"`
 	Duplicate       bool         `json:"-"`
 	RejectionReason string       `json:"-"`

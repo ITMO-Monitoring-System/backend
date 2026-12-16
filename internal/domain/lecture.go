@@ -29,6 +29,12 @@ type LectureSchedule struct {
 	ExpectedRevision *int64
 }
 
+// A date-only bound selects a calendar day in the location of each lecture.
+type LectureCatalogBound struct {
+	Time     time.Time
+	DateOnly bool
+}
+
 type LectureCatalogItem struct {
 	ID              int64
 	Date            time.Time
@@ -40,6 +46,7 @@ type LectureCatalogItem struct {
 	DepartmentCodes []string
 	Status          string
 	DurationMinutes int
+	TimeZone        string
 	Room            string
 	Camera          string
 	HasAttendance   bool

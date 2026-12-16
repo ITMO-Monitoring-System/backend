@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"net"
 	"strings"
 	"time"
 
@@ -27,6 +28,15 @@ func StartConsumer(ctx context.Context, amqpURL string, queue string, lectureID 
 func StartConsumerWithStatus(ctx context.Context, amqpURL string, queue string, lectureID int64, hub *ws.Hub, onReady func(bool)) {
 	backoff := 1 * time.Second
 	maxBackoff := 20 * time.Second
+	results := resultQueue{name: queue}
+	status := func(ready bool) {
+		if ready {
+			backoff = time.Second
+		}
+		if onReady != nil {
+			onReady(ready)
+		}
+	}
 
 	for {
 		select {
@@ -37,15 +47,17 @@ func StartConsumerWithStatus(ctx context.Context, amqpURL string, queue string, 
 		}
 
 		log.Printf("rabbit consumer connecting (lecture_id=%d queue=%s)", lectureID, queue)
-		err := consumeOnce(ctx, amqpURL, queue, lectureID, hub, onReady)
-		if onReady != nil {
-			onReady(false)
-		}
-		if err == nil {
+		err := results.consumeOnce(ctx, amqpURL, lectureID, hub, status)
+		if err == nil || ctx.Err() != nil {
 			log.Printf("rabbit consumer stopped (lecture_id=%d queue=%s)", lectureID, queue)
 			return
 		}
-		slog.Warn("consumer_reconnect", "service", "backend", "event", "consumer_reconnect", "lecture_id", lectureID, "error_type", fmt.Sprintf("%T", err))
+		fields := []any{"service", "backend", "event", "consumer_reconnect", "lecture_id", lectureID, "error_type", fmt.Sprintf("%T", err)}
+		var brokerErr *amqp.Error
+		if errors.As(err, &brokerErr) {
+			fields = append(fields, "amqp_code", brokerErr.Code)
+		}
+		slog.Warn("consumer_reconnect", fields...)
 
 		select {
 		case <-ctx.Done():
@@ -61,26 +73,101 @@ func StartConsumerWithStatus(ctx context.Context, amqpURL string, queue string, 
 	}
 }
 
-func consumeOnce(ctx context.Context, amqpURL string, queue string, lectureID int64, hub *ws.Hub, onReady func(bool)) error {
-	conn, err := amqp.Dial(amqpURL)
-	if err != nil {
+// One worker owns a resultQueue across connection attempts. The publisher uses
+// the default exchange, a durable named queue and no expiration or bindings.
+type resultQueue struct {
+	name     string
+	declared bool
+}
+
+func (q *resultQueue) declare(ctx context.Context, ch *amqp.Channel) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	defer conn.Close()
+	if q.declared {
+		// A reconnect must never recreate a queue removed by final cleanup,
+		// even if the previous connection died before basic.consume-ok.
+		_, err := ch.QueueDeclarePassive(q.name, true, false, false, false, nil)
+		return err
+	}
+	_, err := ch.QueueDeclare(q.name, true, false, false, false, nil)
+	q.declared = err == nil
+	return err
+}
 
+// Dial, handshake and AMQP RPCs must also terminate when the manager stops
+// the last run. Allow an in-flight declaration/ACK to finish first.
+func dialResults(ctx context.Context, amqpURL string) (*amqp.Connection, func(), error) {
+	uri, err := amqp.ParseURI(amqpURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	timeout := 30 * time.Second // amqp091-go default
+	if uri.ConnectionTimeout != 0 {
+		timeout = time.Duration(uri.ConnectionTimeout) * time.Millisecond
+	}
+	const closeGrace = 500 * time.Millisecond
+	done := make(chan struct{})
+	var stopInterrupt func() bool
+	conn, err := amqp.DialConfig(amqpURL, amqp.Config{Locale: "en_US", Dial: func(network, addr string) (net.Conn, error) {
+		dialer := net.Dialer{Timeout: timeout}
+		socket, err := dialer.DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		stopInterrupt = context.AfterFunc(ctx, func() {
+			select {
+			case <-done:
+			case <-time.After(closeGrace):
+				socket.Close()
+			}
+		})
+		if err := socket.SetDeadline(time.Now().Add(timeout)); err != nil {
+			socket.Close()
+			return nil, err
+		}
+		return socket, nil
+	}})
+	cleanup := func() {
+		if conn != nil {
+			_ = conn.CloseDeadline(time.Now().Add(closeGrace))
+		}
+		if stopInterrupt != nil {
+			stopInterrupt()
+		}
+		close(done)
+	}
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	return conn, cleanup, nil
+}
+
+func (q *resultQueue) consumeOnce(ctx context.Context, amqpURL string, lectureID int64, hub *ws.Hub, onReady func(bool)) error {
+	conn, cleanup, err := dialResults(ctx, amqpURL)
+	if err != nil {
+		onReady(false)
+		return err
+	}
+	defer cleanup()
+	defer onReady(false)
 	ch, err := conn.Channel()
 	if err != nil {
 		return err
 	}
-	defer ch.Close()
-
 	// QoS: чтобы не заливать память при ручных ack
 	if err := ch.Qos(50, 0, false); err != nil {
 		return err
 	}
-
+	if err := q.declare(ctx, ch); err != nil {
+		return err
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	msgs, err := ch.Consume(
-		queue,
+		q.name,
 		"",    // consumer tag
 		false, // autoAck = false (делаем ack сами)
 		false, // exclusive
@@ -91,10 +178,11 @@ func consumeOnce(ctx context.Context, amqpURL string, queue string, lectureID in
 	if err != nil {
 		return err
 	}
-	if onReady != nil {
-		onReady(true)
+	if ctx.Err() != nil {
+		return nil
 	}
-	log.Printf("rabbit consumer started (lecture_id=%d queue=%s)", lectureID, queue)
+	onReady(true)
+	log.Printf("rabbit consumer started (lecture_id=%d queue=%s)", lectureID, q.name)
 
 	// Отслеживаем закрытие соединения/канала
 	conn_closed := make(chan *amqp.Error, 1)

@@ -3,6 +3,7 @@ package visits
 import (
 	"context"
 	"monitoring_backend/internal/domain"
+	httputil "monitoring_backend/internal/http/handlers"
 	"monitoring_backend/internal/http/middleware"
 	"monitoring_backend/internal/http/response"
 	"monitoring_backend/internal/ws"
@@ -16,50 +17,24 @@ import (
 )
 
 type GetLecturesFilter struct {
-	DateFrom   *time.Time
-	DateTo     *time.Time
-	Order      string // "asc"|"desc"
-	Page       int
-	PageSize   int
-	GapSeconds int // для склейки снапшотов
-}
-
-type LectureAttendance struct {
-	LectureID      int64
-	Date           time.Time
-	TeacherISU     string
-	PresentSeconds int64
+	DateFrom       *time.Time
+	DateTo         *time.Time
+	Order          string // "asc"|"desc"
+	Page           int
+	PageSize       int
+	FromDay, ToDay bool
+	GapSeconds     int // Ignored for student history. Kept for older Go callers.
 }
 
 type visitsService interface {
+	GetLectureJournal(ctx context.Context, teacherISU string, lectureID int64, runID string) (*LectureJournal, error)
 	GetRunObservations(ctx context.Context, teacherISU string, lectureID int64, runID string) (*RunObservations, error)
 	GetTeacherReport(ctx context.Context, teacherISU string, subjectID int64, filter TeacherReportFilter) (TeacherReport, error)
 	GetVisitedSubjectsByISU(ctx context.Context, isu string) ([]domain.Subject, error)
-	GetStudentLecturesBySubject(ctx context.Context, isu string, subjectID int64, filter GetLecturesFilter) (items []LectureAttendance, total int, err error)
-
-	GetTeacherLecturesBySubject(
-		ctx context.Context,
-		teacherISU string,
-		subjectID int64,
-		filter TeacherLecturesFilter,
-	) (items []TeacherLecture, total int, err error)
-
-	GetLectureGroups(
-		ctx context.Context,
-		teacherISU string,
-		lectureID int64,
-	) ([]string, error)
-
-	GetLectureGroupStudents(
-		ctx context.Context,
-		teacherISU string,
-		lectureID int64,
-		groupCode string,
-		page int,
-		pageSize int,
-		gapSeconds int,
-	) (items []StudentOnLecture, total int, err error)
-
+	GetStudentLecturesBySubject(context.Context, string, int64, GetLecturesFilter) (GetStudentLecturesBySubjectResponse, error)
+	GetTeacherLecturesBySubject(context.Context, string, int64, GetLecturesFilter) (GetTeacherLecturesResponse, error)
+	GetLectureGroups(context.Context, string, int64) (GetLectureGroupsResponse, error)
+	GetLectureGroupStudents(context.Context, string, int64, string, int, int) (GetLectureGroupStudentsResponse, error)
 	GetTeacherSubjects(ctx context.Context, teacherISU string) ([]SubjectDTO, error)
 }
 
@@ -79,6 +54,17 @@ type RunObservations struct {
 	RejectedCount int                            `json:"rejected_count"`
 }
 
+// GetRunObservations godoc
+// @Summary Наблюдения одного запуска лекции преподавателя
+// @Description Ключ события состоит из lecture_id, run_id и request_id. Повторные доставки сохраняют этот ключ.
+// @Tags visits
+// @Produce json
+// @Param lecture_id path int true "ID лекции"
+// @Param run_id path string true "UUID запуска"
+// @Success 200 {object} visits.RunObservations
+// @Failure 400,401,403,404,500 {object} response.ErrorResponse
+// @Security BearerAuth
+// @Router /api/visits/teacher/lectures/{lecture_id}/runs/{run_id}/observations [get]
 func (h *VisitsHandler) GetRunObservations(w http.ResponseWriter, r *http.Request) {
 	teacher, ok := middleware.UserID(r.Context())
 	if !ok || teacher == "" {
@@ -152,21 +138,18 @@ func (h *VisitsHandler) GetVisitedSubjects(w http.ResponseWriter, r *http.Reques
 
 // GetStudentLecturesBySubject godoc
 // @Summary      Лекции студента по предмету
-// @Description  Возвращает лекции по предмету (сортировка по дате) и время присутствия студента на каждой лекции (секунды). ISU берётся из JWT.
+// @Description  Возвращает лекции по предмету (сортировка по дате) и время присутствия студента на каждой лекции (секунды). ISU берётся из JWT. Разрыв всегда 900 с. Старый параметр gap_seconds игнорируется.
 // @Tags         visits
 // @Accept       json
 // @Produce      json
 // @Param        subject_id path int true "ID предмета"
 // @Param        date_from  query string false "Начало периода (RFC3339 или YYYY-MM-DD)"
-// @Param        date_to    query string false "Конец периода (RFC3339 или YYYY-MM-DD)"
+// @Param        date_to    query string false "Конец периода (RFC3339 исключительно или YYYY-MM-DD включительно в зоне занятия)"
 // @Param        order      query string false "Сортировка по дате: asc или desc (по умолчанию desc)"
 // @Param        page       query int false "Страница (по умолчанию 1)"
 // @Param        page_size  query int false "Размер страницы (по умолчанию 20)"
-// @Param        gap_seconds query int false "Максимальный разрыв между снапшотами для склейки (сек), по умолчанию 120"
 // @Success      200 {object} visits.GetStudentLecturesBySubjectResponse
-// @Failure      401 {object} response.ErrorResponse "Unauthorized"
-// @Failure      400 {object} response.ErrorResponse "Bad request"
-// @Failure      500 {object} response.ErrorResponse "Internal error"
+// @Failure      400,401,403,500 {object} response.ErrorResponse
 // @Security     BearerAuth
 // @Router       /api/visits/lectures/{subject_id} [get]
 func (h *VisitsHandler) GetStudentLecturesBySubject(w http.ResponseWriter, r *http.Request) {
@@ -178,7 +161,8 @@ func (h *VisitsHandler) GetStudentLecturesBySubject(w http.ResponseWriter, r *ht
 
 	role, ok := middleware.Role(r.Context())
 	if !ok || role != "student" {
-		response.WriteError(w, http.StatusUnauthorized, "Access denied")
+		response.WriteError(w, http.StatusForbidden, "Access denied")
+		return
 	}
 
 	vars := mux.Vars(r)
@@ -195,34 +179,12 @@ func (h *VisitsHandler) GetStudentLecturesBySubject(w http.ResponseWriter, r *ht
 		return
 	}
 
-	items, total, err := h.visitsService.GetStudentLecturesBySubject(r.Context(), isu, subjectID, filter)
+	result, err := h.visitsService.GetStudentLecturesBySubject(r.Context(), isu, subjectID, filter)
 	if err != nil {
-		response.WriteError(w, http.StatusInternalServerError, err.Error())
+		httputil.WriteServiceError(w, err)
 		return
 	}
-
-	out := make([]LectureAttendanceItem, 0, len(items))
-	for _, it := range items {
-		out = append(out, LectureAttendanceItem{
-			LectureID:      it.LectureID,
-			Date:           it.Date.UTC().Format(time.RFC3339),
-			TeacherISU:     it.TeacherISU,
-			PresentSeconds: it.PresentSeconds,
-		})
-	}
-
-	resp := GetStudentLecturesBySubjectResponse{
-		SubjectID: subjectID,
-		ISU:       isu,
-		Items:     out,
-		Meta: PageMeta{
-			Page:     filter.Page,
-			PageSize: filter.PageSize,
-			Total:    total,
-		},
-	}
-
-	response.WriteJSON(w, http.StatusOK, resp)
+	response.WriteJSON(w, http.StatusOK, result)
 }
 
 func parseLecturesFilter(r *http.Request) (GetLecturesFilter, error) {
@@ -248,50 +210,25 @@ func parseLecturesFilter(r *http.Request) (GetLecturesFilter, error) {
 		pageSize = 200
 	}
 
-	gapSeconds := intFromQuery(q.Get("gap_seconds"), 120)
-	if gapSeconds < 1 {
-		gapSeconds = 120
-	}
-
-	var dateFrom *time.Time
-	if s := strings.TrimSpace(q.Get("date_from")); s != "" {
-		t, err := parseDate(s)
+	f := GetLecturesFilter{Order: order, Page: page, PageSize: pageSize, GapSeconds: DefaultGapSeconds}
+	if raw := q.Get("date_from"); raw != "" {
+		d, day, err := domain.ParseLectureDate(raw)
 		if err != nil {
-			return GetLecturesFilter{}, httpError("invalid date_from")
+			return f, httpError("invalid date_from")
 		}
-		dateFrom = &t
+		f.DateFrom, f.FromDay = &d, day
 	}
-
-	var dateTo *time.Time
-	if s := strings.TrimSpace(q.Get("date_to")); s != "" {
-		t, err := parseDate(s)
+	if raw := q.Get("date_to"); raw != "" {
+		d, day, err := domain.ParseLectureDate(raw)
 		if err != nil {
-			return GetLecturesFilter{}, httpError("invalid date_to")
+			return f, httpError("invalid date_to")
 		}
-		dateTo = &t
+		f.DateTo, f.ToDay = &d, day
 	}
-
-	if dateFrom != nil && dateTo != nil && dateTo.Before(*dateFrom) {
-		return GetLecturesFilter{}, httpError("date_to must be >= date_from")
+	if f.DateFrom != nil && f.DateTo != nil && f.FromDay == f.ToDay && (f.DateTo.Before(*f.DateFrom) || (!f.FromDay && f.DateTo.Equal(*f.DateFrom))) {
+		return f, httpError("invalid date range")
 	}
-
-	return GetLecturesFilter{
-		DateFrom:   dateFrom,
-		DateTo:     dateTo,
-		Order:      order,
-		Page:       page,
-		PageSize:   pageSize,
-		GapSeconds: gapSeconds,
-	}, nil
-}
-
-func parseDate(s string) (time.Time, error) {
-	// RFC3339
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t, nil
-	}
-	// YYYY-MM-DD
-	return time.Parse("2006-01-02", s)
+	return f, nil
 }
 
 func intFromQuery(v string, def int) int {
@@ -306,27 +243,6 @@ func intFromQuery(v string, def int) int {
 	return n
 }
 
-type TeacherLecturesFilter struct {
-	DateFrom *time.Time
-	DateTo   *time.Time
-	Order    string // "asc"|"desc"
-	Page     int
-	PageSize int
-}
-
-type TeacherLecture struct {
-	LectureID int64
-	Date      time.Time
-}
-
-type StudentOnLecture struct {
-	ISU            string
-	FirstName      string
-	LastName       string
-	Patronymic     *string
-	PresentSeconds int64
-}
-
 // GetTeacherLecturesBySubject godoc
 // @Summary      Лекции преподавателя по предмету
 // @Description  Возвращает лекции по предмету для текущего преподавателя (ISU из JWT). Период опционально. Сортировка asc/desc. Есть пагинация.
@@ -335,20 +251,22 @@ type StudentOnLecture struct {
 // @Produce      json
 // @Param        subject_id path int true "ID предмета"
 // @Param        date_from  query string false "Начало периода (RFC3339 или YYYY-MM-DD)"
-// @Param        date_to    query string false "Конец периода (RFC3339 или YYYY-MM-DD)"
+// @Param        date_to    query string false "Конец периода (RFC3339 исключительно или YYYY-MM-DD включительно в зоне занятия)"
 // @Param        order      query string false "Сортировка по дате: asc или desc (по умолчанию desc)"
 // @Param        page       query int false "Страница (по умолчанию 1)"
 // @Param        page_size  query int false "Размер страницы (по умолчанию 20)"
 // @Success      200 {object} visits.GetTeacherLecturesResponse
-// @Failure      401 {object} response.ErrorResponse "Unauthorized"
-// @Failure      400 {object} response.ErrorResponse "Bad request"
-// @Failure      500 {object} response.ErrorResponse "Internal error"
+// @Failure      400,401,403,500 {object} response.ErrorResponse
 // @Security     BearerAuth
 // @Router       /api/visits/teacher/{subject_id}/lectures [get]
 func (h *VisitsHandler) GetTeacherLecturesBySubject(w http.ResponseWriter, r *http.Request) {
 	teacherISU, ok := middleware.UserID(r.Context())
 	if !ok || strings.TrimSpace(teacherISU) == "" {
 		response.WriteError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if role, _ := middleware.Role(r.Context()); role != "teacher" {
+		response.WriteError(w, http.StatusForbidden, "teacher only")
 		return
 	}
 
@@ -358,38 +276,18 @@ func (h *VisitsHandler) GetTeacherLecturesBySubject(w http.ResponseWriter, r *ht
 		return
 	}
 
-	filter, err := parseTeacherLecturesFilter(r)
+	filter, err := parseLecturesFilter(r)
 	if err != nil {
 		response.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
-	items, total, err := h.visitsService.GetTeacherLecturesBySubject(r.Context(), teacherISU, subjectID, filter)
+	result, err := h.visitsService.GetTeacherLecturesBySubject(r.Context(), teacherISU, subjectID, filter)
 	if err != nil {
-		response.WriteError(w, http.StatusInternalServerError, err.Error())
+		httputil.WriteServiceError(w, err)
 		return
 	}
-
-	out := make([]TeacherLectureItem, 0, len(items))
-	for _, it := range items {
-		out = append(out, TeacherLectureItem{
-			LectureID: it.LectureID,
-			Date:      it.Date.UTC().Format(time.RFC3339),
-		})
-	}
-
-	resp := GetTeacherLecturesResponse{
-		SubjectID:  subjectID,
-		TeacherISU: teacherISU,
-		Items:      out,
-		Meta: PageMeta{
-			Page:     filter.Page,
-			PageSize: filter.PageSize,
-			Total:    total,
-		},
-	}
-
-	response.WriteJSON(w, http.StatusOK, resp)
+	response.WriteJSON(w, http.StatusOK, result)
 }
 
 // GetLectureGroups godoc
@@ -400,15 +298,17 @@ func (h *VisitsHandler) GetTeacherLecturesBySubject(w http.ResponseWriter, r *ht
 // @Produce      json
 // @Param        lecture_id path int true "ID лекции"
 // @Success      200 {object} visits.GetLectureGroupsResponse
-// @Failure      401 {object} response.ErrorResponse "Unauthorized"
-// @Failure      400 {object} response.ErrorResponse "Bad request"
-// @Failure      500 {object} response.ErrorResponse "Internal error"
+// @Failure      400,401,403,404,500 {object} response.ErrorResponse
 // @Security     BearerAuth
 // @Router       /api/visits/teacher/{lecture_id}/groups [get]
 func (h *VisitsHandler) GetLectureGroups(w http.ResponseWriter, r *http.Request) {
 	teacherISU, ok := middleware.UserID(r.Context())
 	if !ok || strings.TrimSpace(teacherISU) == "" {
 		response.WriteError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if role, _ := middleware.Role(r.Context()); role != "teacher" {
+		response.WriteError(w, http.StatusForbidden, "teacher only")
 		return
 	}
 
@@ -418,27 +318,17 @@ func (h *VisitsHandler) GetLectureGroups(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	groups, err := h.visitsService.GetLectureGroups(r.Context(), teacherISU, lectureID)
+	result, err := h.visitsService.GetLectureGroups(r.Context(), teacherISU, lectureID)
 	if err != nil {
-		response.WriteError(w, http.StatusInternalServerError, err.Error())
+		httputil.WriteServiceError(w, err)
 		return
 	}
-
-	out := make([]GroupItem, 0, len(groups))
-	for _, g := range groups {
-		out = append(out, GroupItem{GroupCode: g})
-	}
-
-	resp := GetLectureGroupsResponse{
-		LectureID: lectureID,
-		Groups:    out,
-	}
-	response.WriteJSON(w, http.StatusOK, resp)
+	response.WriteJSON(w, http.StatusOK, result)
 }
 
 // GetLectureGroupStudents godoc
 // @Summary      Студенты группы на лекции и время присутствия
-// @Description  Возвращает студентов выбранной группы на выбранной лекции и сколько секунд каждый присутствовал. Пагинация есть, фильтров/сортировок нет.
+// @Description  Возвращает студентов выбранной группы на выбранной лекции и сколько секунд каждый присутствовал. Разрыв всегда 900 с. Старый параметр gap_seconds игнорируется.
 // @Tags         visits
 // @Accept       json
 // @Produce      json
@@ -446,17 +336,18 @@ func (h *VisitsHandler) GetLectureGroups(w http.ResponseWriter, r *http.Request)
 // @Param        group_code path string true "Код группы"
 // @Param        page       query int false "Страница (по умолчанию 1)"
 // @Param        page_size  query int false "Размер страницы (по умолчанию 50)"
-// @Param        gap_seconds query int false "Максимальный разрыв между снапшотами для склейки (сек), по умолчанию 120"
 // @Success      200 {object} visits.GetLectureGroupStudentsResponse
-// @Failure      401 {object} response.ErrorResponse "Unauthorized"
-// @Failure      400 {object} response.ErrorResponse "Bad request"
-// @Failure      500 {object} response.ErrorResponse "Internal error"
+// @Failure      400,401,403,404,500 {object} response.ErrorResponse
 // @Security     BearerAuth
 // @Router       /api/visits/teacher/{lecture_id}/{group_code}/students [get]
 func (h *VisitsHandler) GetLectureGroupStudents(w http.ResponseWriter, r *http.Request) {
 	teacherISU, ok := middleware.UserID(r.Context())
 	if !ok || strings.TrimSpace(teacherISU) == "" {
 		response.WriteError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if role, _ := middleware.Role(r.Context()); role != "teacher" {
+		response.WriteError(w, http.StatusForbidden, "teacher only")
 		return
 	}
 
@@ -484,93 +375,12 @@ func (h *VisitsHandler) GetLectureGroupStudents(w http.ResponseWriter, r *http.R
 	if pageSize > 200 {
 		pageSize = 200
 	}
-	gapSeconds := intFromQuery(r.URL.Query().Get("gap_seconds"), 120)
-	if gapSeconds < 1 {
-		gapSeconds = 120
-	}
-
-	items, total, err := h.visitsService.GetLectureGroupStudents(r.Context(), teacherISU, lectureID, groupCode, page, pageSize, gapSeconds)
+	result, err := h.visitsService.GetLectureGroupStudents(r.Context(), teacherISU, lectureID, groupCode, page, pageSize)
 	if err != nil {
-		response.WriteError(w, http.StatusInternalServerError, err.Error())
+		httputil.WriteServiceError(w, err)
 		return
 	}
-
-	out := make([]StudentOnLectureItem, 0, len(items))
-	for _, it := range items {
-		out = append(out, StudentOnLectureItem{
-			ISU:            it.ISU,
-			FirstName:      it.FirstName,
-			LastName:       it.LastName,
-			Patronymic:     it.Patronymic,
-			PresentSeconds: it.PresentSeconds,
-		})
-	}
-
-	resp := GetLectureGroupStudentsResponse{
-		LectureID: lectureID,
-		GroupCode: groupCode,
-		Items:     out,
-		Meta: PageMeta{
-			Page:     page,
-			PageSize: pageSize,
-			Total:    total,
-		},
-	}
-	response.WriteJSON(w, http.StatusOK, resp)
-}
-
-func parseTeacherLecturesFilter(r *http.Request) (TeacherLecturesFilter, error) {
-	q := r.URL.Query()
-
-	order := strings.ToLower(strings.TrimSpace(q.Get("order")))
-	if order == "" {
-		order = "desc"
-	}
-	if order != "asc" && order != "desc" {
-		return TeacherLecturesFilter{}, httpError("order must be asc or desc")
-	}
-
-	page := intFromQuery(q.Get("page"), 1)
-	if page < 1 {
-		page = 1
-	}
-	pageSize := intFromQuery(q.Get("page_size"), 20)
-	if pageSize < 1 {
-		pageSize = 20
-	}
-	if pageSize > 200 {
-		pageSize = 200
-	}
-
-	var dateFrom *time.Time
-	if s := strings.TrimSpace(q.Get("date_from")); s != "" {
-		t, err := parseDate(s)
-		if err != nil {
-			return TeacherLecturesFilter{}, httpError("invalid date_from")
-		}
-		dateFrom = &t
-	}
-
-	var dateTo *time.Time
-	if s := strings.TrimSpace(q.Get("date_to")); s != "" {
-		t, err := parseDate(s)
-		if err != nil {
-			return TeacherLecturesFilter{}, httpError("invalid date_to")
-		}
-		dateTo = &t
-	}
-
-	if dateFrom != nil && dateTo != nil && dateTo.Before(*dateFrom) {
-		return TeacherLecturesFilter{}, httpError("date_to must be >= date_from")
-	}
-
-	return TeacherLecturesFilter{
-		DateFrom: dateFrom,
-		DateTo:   dateTo,
-		Order:    order,
-		Page:     page,
-		PageSize: pageSize,
-	}, nil
+	response.WriteJSON(w, http.StatusOK, result)
 }
 
 // GetTeacherSubjects godoc
@@ -607,7 +417,11 @@ func (h *VisitsHandler) GetTeacherSubjects(w http.ResponseWriter, r *http.Reques
 
 func parseIDPath(vars map[string]string, key string) (int64, error) {
 	s := strings.TrimSpace(vars[key])
-	return strconv.ParseInt(s, 10, 64)
+	id, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, httpError("invalid " + key)
+	}
+	return id, nil
 }
 
 type httpError string

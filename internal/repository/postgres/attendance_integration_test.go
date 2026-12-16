@@ -198,7 +198,8 @@ saved:
 		GapSeconds: 120, PageSize: 10, Page: 1,
 	})
 	requireNoError(t, err)
-	if len(items) != 2 || items[0].PresentSeconds != 154 || items[1].PresentSeconds != 20 {
+	if len(items) != 2 || items[0].PresentSeconds != 154 || items[1].PresentSeconds != 0 ||
+		items[1].PresentUS != 0 || items[1].DetectionCount != 2 || items[1].Assessment != "incomplete" {
 		t.Fatalf("student history: %+v", items)
 	}
 	group, _, err := repo.ListLectureGroupStudents(ctx, "attendance-teacher", 9000, "AT01", 1, 10, 120)

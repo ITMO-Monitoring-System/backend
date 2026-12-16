@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
+import errno
 import fcntl
 import hashlib
 import json
@@ -14,12 +15,14 @@ import re
 import shutil
 import socket
 import socketserver
-import sqlite3
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 UTC = dt.timezone.utc
@@ -47,7 +50,7 @@ def timestamp_us(entry):
         return 0
 
 
-def atomic_json(path, value):
+def atomic_json(path, value, *, before_commit=None):
     temp = path.with_name(path.name + ".tmp")
     with temp.open("w", encoding="utf-8") as file:
         os.fchmod(file.fileno(), 0o600)
@@ -55,6 +58,12 @@ def atomic_json(path, value):
         file.write("\n")
         file.flush()
         os.fsync(file.fileno())
+    if before_commit is not None:
+        try:
+            before_commit()
+        except Exception:
+            temp.unlink(missing_ok=True)
+            raise
     os.replace(temp, path)
     sync_dir(path.parent)
 
@@ -78,6 +87,24 @@ def config(path):
     if cfg["poll_seconds"] == 0:
         raise ValueError("poll_seconds must be positive")
     return cfg
+
+
+def prepare_sqlite(root):
+    """Run before the first SQLite connection and before starting worker threads."""
+    directory = root.resolve() / ".sqlite-tmp"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+        raise RuntimeError("SQLite temporary directory must be private and owned by the collector")
+    if stat.S_IMODE(info.st_mode) != 0o700:
+        directory.chmod(0o700)
+    # access(W_OK) alone won't detect a full filesystem or a read-only mount.
+    with tempfile.TemporaryFile(dir=directory) as probe:
+        probe.write(b"1")
+        probe.flush()
+    if os.environ.get("SQLITE_TMPDIR") != str(directory):
+        os.environ["SQLITE_TMPDIR"] = str(directory)
+    return directory
 
 
 @contextlib.contextmanager
@@ -110,20 +137,28 @@ def deployment_lock(root, *, exclusive):
 
 def sessions(root):
     for path in sorted(root.iterdir()):
+        if path.name.startswith(".") or path.is_symlink():
+            continue
         if path.is_dir() and ((path / "state.json").exists() or (path / "manifest.json").exists()):
             yield path
 
 
 def read_state(path):
-    state_path = path / "state.json"
-    return json.loads((state_path if state_path.exists() else path / "manifest.json").read_text(encoding="utf-8"))
+    # Publication renames state.json only after verifying the manifest.
+    # Avoid checking exists() and then racing the rename.
+    try:
+        content = (path / "state.json").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        content = (path / "manifest.json").read_text(encoding="utf-8")
+    return json.loads(content)
 
 
 def active_lectures(root):
-    # The collector lock makes the state/manifest switch atomic for this scan.
+    # Reservations fence deployment until activation, cancellation or expiry.
+    # A confirmed run never expires merely because its sender disconnected.
     with locked(root):
         return sorted({str(state["lecture_id"]) for path in sessions(root)
-                       if (state := read_state(path))["ended_at"] is None})
+                       if is_open(state := read_state(path))})
 
 
 def save_state(path, state):
@@ -193,21 +228,33 @@ def container_snapshot():
     return found
 
 
+ORDERED_EVENTS = "SELECT * FROM events ORDER BY ts, cursor"
+EVENT_INDEX = "CREATE INDEX IF NOT EXISTS events_ts_cursor ON events(ts, cursor)"
+
+
 @contextlib.contextmanager
-def db(path):
-    conn = sqlite3.connect(path / "events.sqlite3", timeout=10)
-    os.chmod(path / "events.sqlite3", 0o600)
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=FULL")
-    conn.execute("CREATE TABLE IF NOT EXISTS events (cursor TEXT PRIMARY KEY, ts INTEGER NOT NULL, "
-                 "source TEXT NOT NULL, kind TEXT NOT NULL, container_id TEXT, image TEXT, "
-                 "boot_id TEXT, monotonic TEXT, message TEXT NOT NULL, lecture_id TEXT, request_id TEXT)")
-    conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-    try:
+def db(path, *, existing=False):
+    # Some builds cache SQLITE_TMPDIR as soon as the extension is imported.
+    # main() prepares the configured private directory before this point.
+    import sqlite3
+
+    file = path / "events.sqlite3"
+    if existing and (not file.is_file() or file.stat().st_size == 0):
+        raise RuntimeError("missing event database")
+    with contextlib.closing(sqlite3.connect(file, timeout=10)) as conn:
+        os.chmod(file, 0o600)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=FULL")
+        if not existing:
+            conn.execute("CREATE TABLE IF NOT EXISTS events (cursor TEXT PRIMARY KEY, ts INTEGER NOT NULL, "
+                         "source TEXT NOT NULL, kind TEXT NOT NULL, container_id TEXT, image TEXT, "
+                         "boot_id TEXT, monotonic TEXT, message TEXT NOT NULL, lecture_id TEXT, request_id TEXT)")
+            conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            # Never migrate a populated database during collection or status.
+            if conn.execute("SELECT 1 FROM events LIMIT 1").fetchone() is None:
+                conn.execute(EVENT_INDEX)
         with conn:
             yield conn
-    finally:
-        conn.close()
 
 
 def meta(conn, key):
@@ -332,7 +379,7 @@ def mark_gap(path, state, reason):
 def collect(path, state, cfg):
     if state["state"] not in ("active", "finalizing", "interrupted"):
         return
-    with db(path) as conn:
+    with db(path, existing=True) as conn:
         cursor = meta(conn, "cursor")
         lost_cursor = bool(cursor and not cursor_available(cursor))
         if lost_cursor:
@@ -428,30 +475,99 @@ def write_lines(path, lines):
     sync_dir(path.parent)
 
 
-def sha256_file(path):
+def sha256_file(path, *, expected_lines=None):
     digest = hashlib.sha256()
+    lines = 0
     with path.open("rb") as file:
         for chunk in iter(lambda: file.read(1024 * 1024), b""):
             digest.update(chunk)
+            lines += chunk.count(b"\n")
+    if expected_lines is not None and lines != expected_lines:
+        raise RuntimeError(f"record count or checksum mismatch: {path.name}")
     return digest.hexdigest()
 
 
-def cleanup_internal(path):
-    for name in ("events.sqlite3", "events.sqlite3-wal", "events.sqlite3-shm", "state.done"):
+INTERNAL_FILES = ("events.sqlite3", "events.sqlite3-wal", "events.sqlite3-shm", "state.done")
+
+
+def cleanup_internal(path, *, verified=False):
+    if not verified:
+        # A previous process may have crashed after publishing the manifest.
+        check_archive(path, pending=True)
+    for name in INTERNAL_FILES:
         (path / name).unlink(missing_ok=True)
     sync_dir(path)
 
 
 def has_internal(path):
-    return any((path / name).exists() for name in
-               ("events.sqlite3", "events.sqlite3-wal", "events.sqlite3-shm", "state.done"))
+    return any((path / name).exists() for name in INTERNAL_FILES)
 
 
-def finalize(path, state):
-    if state["state"] in ("completed", "partial"):
+def require_space(directory, reserve, extra=0):
+    if shutil.disk_usage(directory).free < reserve + extra:
+        raise OSError(errno.ENOSPC, "insufficient free space for lecture export")
+
+
+def ensure_event_index(conn, path, reserve):
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name='events_ts_cursor'").fetchone():
         return
+    # Legacy databases can spill index keys to disk while creating the index.
+    # Allow for sorting, the new pages and the WAL. Recheck during export.
+    keys = conn.execute("SELECT COALESCE(SUM(length(CAST(cursor AS BLOB)) + 32), 0) FROM events").fetchone()[0]
+    require_space(path, reserve, 4 * keys)
+    conn.execute(EVENT_INDEX)
+
+
+def finalize(path, state, *, min_free_bytes=0, offline=False):
+    """Caller owns the session lock. state.json is authoritative until verified publication."""
+    if not (path / "state.json").exists():
+        if has_internal(path):
+            cleanup_internal(path)
+        else:
+            check_archive(path)
+        return
+    if not state.get("ended_at") or not state.get("capture_to"):
+        raise RuntimeError("cannot export an active lecture")
     state["state"] = "finalizing"
-    save_state(path, state)
+    state.setdefault("export_started", stamp())
+    state["export_attempts"] = state.get("export_attempts", 0) + 1
+    progress = {"stage": "state"}
+    try:
+        save_state(path, state)
+        progress["stage"] = "temporary_directory"
+        prepare_sqlite(path.parent)
+        progress["stage"] = "space"
+        require_space(path, min_free_bytes)
+        export_files(path, state.copy(), progress, min_free_bytes, offline)
+        progress["stage"] = "verify"
+        check_archive(path, pending=True)
+        progress["stage"] = "commit"
+        os.replace(path / "state.json", path / "state.done")
+        sync_dir(path)
+        progress["stage"] = "cleanup"
+        cleanup_internal(path, verified=True)
+    except Exception as error:
+        # A failed export is retryable. It does not by itself imply a gap in
+        # journald. Never log the exception text, paths or an event payload.
+        directory = path.parent / ".sqlite-tmp"
+        progress.update(at=stamp(), error=type(error).__name__, errno=getattr(error, "errno", None),
+                        sqlite_errorcode=getattr(error, "sqlite_errorcode", None),
+                        sqlite_errorname=getattr(error, "sqlite_errorname", None),
+                        temp_writable=not directory.is_symlink() and directory.is_dir()
+                        and os.access(directory, os.W_OK | os.X_OK), free_bytes=None)
+        with contextlib.suppress(OSError):
+            progress["free_bytes"] = shutil.disk_usage(path).free
+        print("lecture export failed " + json.dumps(progress, sort_keys=True), file=sys.stderr)
+        if (path / "state.json").exists():
+            state.update(state="interrupted", export_error=progress)
+            save_state(path, state)
+        raise
+
+
+def export_files(path, state, progress, min_free_bytes, offline):
+    if "export_error" in state:
+        state["previous_export_error"] = state.pop("export_error")
+    state["known_gaps"] = list(state["known_gaps"])
     counts = {"all": 0, "services": {name: 0 for name in SERVICES},
               "system": {name: 0 for name in UNITS.values()}, "lecture_only": 0}
     containers = {}
@@ -463,23 +579,34 @@ def finalize(path, state):
             target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             temporary = target.with_name(target.name + ".tmp")
             file = temporary.open("w", encoding="utf-8")
-            os.fchmod(file.fileno(), 0o600)
             writers[target] = (temporary, file)
+            os.fchmod(file.fileno(), 0o600)
         return writers[target][1]
 
-    writer(Path("all.log"))
-    writer(Path("lecture-only.log"))
-    for name in SERVICES[:8]:
-        writer(Path("services") / (name + ".log"))
     try:
-        with db(path) as conn:
+        progress["stage"] = "open"
+        with db(path, existing=True) as conn:
+            progress["stage"] = "index"
+            ensure_event_index(conn, path, min_free_bytes)
             redacted_count = int(meta(conn, "redacted_records") or 0)
-            for row in conn.execute("SELECT * FROM events ORDER BY ts, cursor"):
+            expected = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+            progress["stage"] = "open_logs"
+            writer(Path("all.log"))
+            writer(Path("lecture-only.log"))
+            for name in SERVICES[:8]:
+                writer(Path("services") / (name + ".log"))
+            progress["stage"] = "select"
+            for row in conn.execute(ORDERED_EVENTS):
+                progress["stage"] = "write"
+                if counts["all"] % 1024 == 0:
+                    require_space(path, min_free_bytes)
                 _, _, source, kind, cid, image, *_ = row
+                group = "services" if kind == "service" else "system"
+                if source not in counts[group]:
+                    raise RuntimeError("unknown archived event source")
                 line = format_event(row)
                 writer(Path("all.log")).write(line)
                 counts["all"] += 1
-                group = "services" if kind == "service" else "system"
                 writer(Path(group) / (source + ".log")).write(line)
                 counts[group][source] += 1
                 if row[-2] == str(state["lecture_id"]):
@@ -487,19 +614,25 @@ def finalize(path, state):
                     counts["lecture_only"] += 1
                 if cid:
                     containers[cid] = {"service": source, "image": image}
+                progress["stage"] = "select"
+            if counts["all"] != expected:
+                raise RuntimeError("incomplete export of SQLite records")
         for target, (temporary, file) in writers.items():
+            progress["stage"] = "fsync"
             file.flush()
             os.fsync(file.fileno())
             file.close()
+            progress["stage"] = "rename"
             os.replace(temporary, target)
             sync_dir(target.parent)
     finally:
         for _, file in writers.values():
             if not file.closed:
                 file.close()
+    progress["stage"] = "snapshot"
     at_start = state.get("containers_at_start") or {}
-    at_end = container_snapshot()
-    if state.get("source_check_enabled", True) and "error" in at_end:
+    at_end = (state.get("containers_at_end") or {}) if offline else container_snapshot()
+    if state.get("source_check_enabled", True) and ("error" in at_end or not at_end):
         state["known_gaps"].append({"reason": "Docker container status unavailable at end",
                                     "detected_at": stamp()})
     source_status = {}
@@ -513,55 +646,134 @@ def finalize(path, state):
                                         "detected_at": stamp()})
     state.update(state="partial" if state["known_gaps"] else "completed", containers_seen=containers,
                  record_counts=counts, redaction={"applied": True, "records_affected": redacted_count},
-                 release_at_end=release(), containers_at_end=at_end, source_status=source_status,
+                 release_at_end=state.get("release_at_end") if offline else release(),
+                 containers_at_end=at_end, source_status=source_status,
                  sources={"services": list(SERVICES), "system_units": list(UNITS)})
     manifest = {key: value for key, value in state.items() if key != "last_cursor"}
+    progress["stage"] = "manifest"
+    require_space(path, min_free_bytes)
     atomic_json(path / "manifest.json", manifest)
-    checksum_lines = []
-    for file in sorted(path.rglob("*")):
-        if file.is_file() and file.name not in ("checksums.sha256", "events.sqlite3", "events.sqlite3-wal",
-                                                  "events.sqlite3-shm", "state.json", ".collector.lock") and not file.name.endswith(".tmp"):
-            checksum_lines.append(f"{sha256_file(file)}  {file.relative_to(path)}\n")
+    progress["stage"] = "checksums"
+    files = sorted([*writers, path / "manifest.json"])
+    checksum_lines = [f"{sha256_file(file)}  {file.relative_to(path)}\n" for file in files]
     write_lines(path / "checksums.sha256", checksum_lines)
-    os.replace(path / "state.json", path / "state.done")
-    sync_dir(path)
-    cleanup_internal(path)
 
 
-def create_session(cfg, lecture_id):
+RESERVATION_SECONDS = 60
+MAX_REQUEST_SECONDS = 15
+
+
+@contextlib.contextmanager
+def session_lock(path, *, wait=True):
+    """Lock the directory inode across threads and processes without adding archive files."""
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+    finally:
+        os.close(fd)
+
+
+def is_open(state):
+    return state["ended_at"] is None and (
+        state["state"] != "reserved" or parse_stamp(state["reserved_until"]) > dt.datetime.now(UTC)
+    )
+
+
+def ensure_current(deadline):
+    if deadline is not None and dt.datetime.now(UTC) >= deadline:
+        raise RuntimeError("archive_request_expired")
+
+
+def session_info(path, state):
+    return {"session_id": state["session_id"], "path": str(path), "state": state["state"],
+            "capture_from": state["capture_from"], "capture_to": state.get("capture_to"),
+            "lecture_id": state["lecture_id"], "run_id": state.get("run_id"),
+            "ended_at": state["ended_at"], "reserved_until": state.get("reserved_until")}
+
+
+def overlaps(root, state):
+    # A new session never rewrites another one's state or published manifest.
+    lower = parse_stamp(state.get("capture_from", state["started_at"]))
+    upper = state.get("capture_to")
+    found = []
+    for path in sessions(root):
+        other = read_state(path)
+        if other["session_id"] == state["session_id"]:
+            continue
+        if other.get("capture_to") and parse_stamp(other["capture_to"]) < lower:
+            continue
+        if upper and parse_stamp(other.get("capture_from", other["started_at"])) > parse_stamp(upper):
+            continue
+        found.append(other["session_id"])
+    return sorted(found)
+
+
+def matching_sessions(root, lecture_id):
+    return [(path, state) for path in sessions(root)
+            if (state := read_state(path))["lecture_id"] == lecture_id]
+
+
+def previous_registration(root, lecture_id, run_id):
+    matching = matching_sessions(root, lecture_id)
+    for path, state in matching:
+        if run_id and state.get("run_id") == run_id:
+            if not is_open(state) or state["state"] not in ("active", "reserved"):
+                raise RuntimeError("archive_run_closed")
+            return session_info(path, state)
+    if any(is_open(state) for _, state in matching):
+        raise RuntimeError("another_archive_open")
+    return None
+
+
+def create_session(cfg, lecture_id, *, run_id=None, deadline=None):
     if not re.fullmatch(r"[0-9]+", lecture_id):
         raise ValueError("lecture ID must be a nonnegative integer")
-    with deployment_lock(cfg["root"], exclusive=False):
-        return register_session(cfg, lecture_id)
-
-
-def register_session(cfg, lecture_id):
-    preflight(cfg)
-    now = dt.datetime.now(UTC)
-    sid = uuid.uuid4().hex[:12]
-    path = cfg["root"] / (now.strftime("%Y-%m-%dT%H-%M-%SZ") + f"_lecture-{lecture_id}_run-{sid}")
-    path.mkdir(mode=0o700)
-    state = {"schema_version": 1, "session_id": sid, "lecture_id": lecture_id, "state": "active",
-             "started_at": stamp(now), "ended_at": None,
-             "capture_from": stamp(now - dt.timedelta(seconds=cfg["pre_roll_seconds"])), "capture_to": None,
-             "pre_roll_seconds": cfg["pre_roll_seconds"], "post_roll_seconds": cfg["post_roll_seconds"],
-             "release_at_start": release(), "release_at_end": None, "containers_at_start": container_snapshot(),
-             "warnings": [], "known_gaps": [], "overlaps_with": [],
-             "source_check_enabled": cfg.get("require_containers", True), "browser_logs_collected": False,
-             "external_proxy_logs_collected": False, "limitations": ["browser and external proxy logs are not collected",
-             "only application-emitted events can be archived"]}
-    for existing_path in sessions(cfg["root"]):
-        previous = read_state(existing_path)
-        if previous["state"] in ("active", "finalizing", "interrupted") and (
-            not previous.get("capture_to") or parse_stamp(previous["capture_to"]) >= parse_stamp(state["capture_from"])
-        ):
-            state["overlaps_with"].append(previous["session_id"])
-            previous.setdefault("overlaps_with", []).append(sid)
-            save_state(existing_path, previous)
-    save_state(path, state)
-    with db(path):
-        pass
-    return {"session_id": sid, "path": str(path), "capture_from": state["capture_from"], "state": "active"}
+    root = cfg["root"]
+    with deployment_lock(root, exclusive=False):
+        with locked(root):
+            ensure_current(deadline)
+            existing = previous_registration(root, lecture_id, run_id)
+            if existing:
+                return existing
+        # Container inspection, journal access and SQLite setup never block
+        # another lecture's registry operations. Test again before publishing.
+        preflight(cfg)
+        snapshot = container_snapshot()
+        sid = uuid.uuid4().hex[:12]
+        with tempfile.TemporaryDirectory(prefix=".preparing-", dir=root) as staging:
+            staging = Path(staging)
+            with db(staging):
+                pass
+            with locked(root):
+                ensure_current(deadline)
+                existing = previous_registration(root, lecture_id, run_id)
+                if existing:
+                    return existing
+                now = dt.datetime.now(UTC)
+                path = root / (now.strftime("%Y-%m-%dT%H-%M-%SZ") + f"_lecture-{lecture_id}_run-{sid}")
+                state = {"schema_version": 1, "session_id": sid, "lecture_id": lecture_id, "state": "active",
+                         "started_at": stamp(now), "ended_at": None,
+                         "capture_from": stamp(now - dt.timedelta(seconds=cfg["pre_roll_seconds"])), "capture_to": None,
+                         "pre_roll_seconds": cfg["pre_roll_seconds"], "post_roll_seconds": cfg["post_roll_seconds"],
+                         "release_at_start": release(), "release_at_end": None, "containers_at_start": snapshot,
+                         "warnings": [], "known_gaps": [], "source_check_enabled": cfg.get("require_containers", True),
+                         "browser_logs_collected": False, "external_proxy_logs_collected": False,
+                         "limitations": ["browser and external proxy logs are not collected",
+                                         "only application-emitted events can be archived"]}
+                if run_id:
+                    state.update(run_id=run_id, state="reserved",
+                                 reserved_until=stamp(now + dt.timedelta(seconds=RESERVATION_SECONDS)))
+                state["overlaps_with"] = overlaps(root, state)
+                save_state(staging, state)
+                ensure_current(deadline)
+                os.rename(staging, path)
+                sync_dir(root)
+                return session_info(path, state)
 
 
 def start(cfg, lecture_id):
@@ -569,72 +781,99 @@ def start(cfg, lecture_id):
 
 
 def stop_session(path, state):
-    if state["state"] in ("completed", "partial"):
-        if has_internal(path):
-            cleanup_internal(path)
-        return {"session_id": state["session_id"], "state": state["state"], "path": str(path)}
     if state["ended_at"] is None:
         now = dt.datetime.now(UTC)
         state["ended_at"] = stamp(now)
         state["capture_to"] = stamp(now + dt.timedelta(seconds=state["post_roll_seconds"]))
         state["state"] = "finalizing"
         save_state(path, state)
-    return {"session_id": state["session_id"], "state": state["state"],
-            "capture_to": state["capture_to"], "path": str(path)}
+    return session_info(path, state)
 
 
 def stop(path, state):
     print(json.dumps(stop_session(path, state)))
 
 
+def request_time(value):
+    if not isinstance(value, str):
+        raise ValueError("invalid control time")
+    time_value = parse_stamp(value)
+    if time_value.tzinfo is None:
+        raise ValueError("invalid control time")
+    return time_value
+
+
 def control(cfg, request):
+    root, action = cfg["root"], request.get("action")
+    if action == "active_runs" and request.get("version") == 2:
+        # Only the local tracker uses this for reconciliation after a crash.
+        return {"runs": [{"lecture_id": state["lecture_id"], "run_id": state["run_id"]}
+                         for path in sessions(root) if (state := read_state(path)).get("run_id")
+                         and state["state"] != "reserved" and state["ended_at"] is None]}
     lecture_id = str(request.get("lecture_id", ""))
     if not re.fullmatch(r"[0-9]+", lecture_id):
         raise ValueError("invalid lecture ID")
-    action = request.get("action")
-    if action not in ("start", "stop"):
-        raise ValueError("invalid control action")
-    requested_at = None
-    if action == "stop" and "requested_at" in request:
-        value = request["requested_at"]
-        if not isinstance(value, str):
-            raise ValueError("invalid stop request time")
-        try:
-            requested_at = parse_stamp(value)
-        except ValueError:
-            raise ValueError("invalid stop request time") from None
-        if requested_at.tzinfo is None:
-            raise ValueError("invalid stop request time")
-    with locked(cfg["root"]):
-        matching = [(path, state) for path in sessions(cfg["root"])
-                    if (state := read_state(path))["lecture_id"] == lecture_id]
-        if requested_at is not None:
-            # A stop can acquire the collector lock after a later session started.
-            matching = [(path, state) for path, state in matching
-                        if parse_stamp(state["started_at"]) <= requested_at]
-        matching.sort(key=lambda item: item[1]["started_at"])
-        active = [(path, state) for path, state in matching
-                  if state["state"] in ("active", "interrupted") and state.get("ended_at") is None]
+    if action in ("start", "stop") and "version" not in request:
+        # Legacy clients may only reattach to or close a pre-upgrade session.
+        # They cannot provide an idempotency key or confirm a fresh registration.
+        cutoff = request_time(request.get("requested_at")) if action == "stop" else None
+        candidates = [(path, state) for path, state in matching_sessions(root, lecture_id)
+                      if not state.get("run_id") and (cutoff is None or parse_stamp(state["started_at"]) <= cutoff)]
+        if not candidates:
+            raise RuntimeError("archive_protocol_v2_required")
+        path, state = max(candidates, key=lambda pair: pair[1]["started_at"])
         if action == "start":
-            if active:
-                path, state = active[-1]
+            if state["state"] != "active":
+                raise RuntimeError("archive_protocol_v2_required")
+            return session_info(path, state)
+    else:
+        if request.get("version") != 2 or action not in ("reserve", "activate", "inspect", "finish"):
+            raise ValueError("invalid control action")
+        run_id = request.get("run_id")
+        if not isinstance(run_id, str) or str(uuid.UUID(run_id)) != run_id:
+            raise ValueError("invalid archive run ID")
+        if action in ("reserve", "activate"):
+            deadline = request_time(request.get("expires_at"))
+            if deadline > dt.datetime.now(UTC) + dt.timedelta(seconds=MAX_REQUEST_SECONDS):
+                raise ValueError("invalid archive deadline")
+            ensure_current(deadline)
+            if action == "reserve":
+                return create_session(cfg, lecture_id, run_id=run_id, deadline=deadline)
+        matching = [(path, state) for path, state in matching_sessions(root, lecture_id)
+                    if state.get("run_id") == run_id]
+        if len(matching) != 1:
+            raise RuntimeError("archive_run_not_found")
+        path, state = matching[0]
+        if (action == "activate" or "session_id" in request) and request.get("session_id") != state["session_id"]:
+            raise RuntimeError("archive_session_changed")
+        if action == "inspect":
+            return session_info(path, state)
+        if action == "activate":
+            if state["ended_at"] is not None:
+                raise RuntimeError("archive_run_closed")
+            with deployment_lock(root, exclusive=False), session_lock(path), locked(root):
+                state = read_state(path)
+                ensure_current(deadline)
+                if state["state"] == "reserved":
+                    deadline = min(deadline, parse_stamp(state["reserved_until"]))
+                    state.update(state="active", activated_at=stamp())
+                    atomic_json(path / "state.json", state, before_commit=lambda: ensure_current(deadline))
                 if state["state"] != "active":
-                    raise RuntimeError("lecture archive is interrupted")
-                return {"session_id": state["session_id"], "path": str(path),
-                        "capture_from": state["capture_from"], "state": state["state"]}
-            return create_session(cfg, lecture_id)
-        if active:
-            path, state = active[-1]
-            return stop_session(path, state)
-        if matching:
-            path, state = matching[-1]
-            if state["state"] in ("finalizing", "completed", "partial"):
-                return stop_session(path, state)
-        raise ValueError("active lecture archive not found")
+                    raise RuntimeError("archive_run_closed")
+                return session_info(path, state)
+    if state["ended_at"] is not None:
+        # Do not wait for a long export just to confirm an earlier stop.
+        return session_info(path, state)
+    with session_lock(path):
+        return stop_session(path, read_state(path))
 
 
 class ControlHandler(socketserver.StreamRequestHandler):
+    timeout = MAX_REQUEST_SECONDS
+
     def handle(self):
+        import sqlite3
+
         try:
             raw = self.rfile.readline(8193)
             if len(raw) > 8192 or not raw.endswith(b"\n"):
@@ -643,9 +882,13 @@ class ControlHandler(socketserver.StreamRequestHandler):
             if not isinstance(request, dict):
                 raise ValueError("invalid control request")
             result = {"ok": True, **control(self.server.cfg, request)}
-        except (OSError, ValueError, RuntimeError, KeyError) as error:
+        except (OSError, ValueError, RuntimeError, KeyError, sqlite3.Error) as error:
             result = {"ok": False, "error": redact(str(error))[0]}
-        self.wfile.write((json.dumps(result) + "\n").encode())
+        try:
+            self.wfile.write((json.dumps(result) + "\n").encode())
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            # Do not undo a commit that a retry may already have observed.
+            print("archive control reply lost; reconcile by run_id", file=sys.stderr)
 
 
 class ControlServer(socketserver.ThreadingUnixStreamServer):
@@ -684,57 +927,133 @@ def recover(path, state):
     print(json.dumps({"session_id": state["session_id"], "state": state["state"], "path": str(path)}))
 
 
-def service_once(cfg):
-    for path in sessions(cfg["root"]):
+def process_session(cfg, path, *, export):
+    with session_lock(path, wait=False) as acquired:
+        if not acquired:
+            return
         state = read_state(path)
         if state["state"] in ("completed", "partial"):
             if has_internal(path):
                 cleanup_internal(path)
-            continue
+            return
+        if state["state"] == "reserved":
+            if is_open(state):
+                return
+            # A client died before the backend confirmed the run. Never
+            # promote its reservation, even if a stale activate arrives later.
+            state["warnings"].append("archive reservation expired before activation")
+            stop_session(path, state)
         if state["state"] not in ("active", "finalizing", "interrupted"):
-            continue
-        try:
-            if shutil.disk_usage(cfg["root"]).free < cfg["min_free_bytes"]:
-                mark_gap(path, state, "free space fell below collector reserve")
+            return
+        # A collection that began before the cutoff cannot prove it read
+        # through the end of post-roll, even if it finishes after the cutoff.
+        ready = state.get("capture_to") and dt.datetime.now(UTC) >= parse_stamp(state["capture_to"])
+        if ready and not export:
+            return
+        if not state.get("export_started"):
+            try:
+                if shutil.disk_usage(cfg["root"]).free < cfg["min_free_bytes"]:
+                    raise RuntimeError("free space fell below collector reserve")
+                collect(path, state, cfg)
+                # A successful poll (even an empty one) confirms collection is
+                # available again. Keep the recorded gaps for the final manifest.
+                if (state["state"] == "interrupted" and state.get("activated_at")
+                        and state.get("run_id") and state.get("session_id")
+                        and state.get("ended_at") is None and state.get("capture_to") is None
+                        and state.get("export_error") is None):
+                    state.update(state="active", ended_at=None)
+                    save_state(path, state)
+            except Exception as error:
+                state = read_state(path)
+                warning = redact(str(error))[0]
+                if warning not in state["warnings"]:
+                    mark_gap(path, state, warning)
+                    print(f"collector session {state['session_id']}: {warning}", file=sys.stderr)
                 state["state"] = "interrupted"
                 save_state(path, state)
+                return False
+        if ready:
+            if not state.get("export_started"):
+                state["overlaps_with"] = overlaps(cfg["root"], state)
+            # Errors here are export failures, not evidence of a journal gap.
+            finalize(path, state, min_free_bytes=cfg["min_free_bytes"])
+
+
+def service_once(cfg, *, executor=None, pending=None):
+    """The daemon processes closed sessions off the live collection path."""
+    failed = False
+    if pending is not None:
+        for path, task in list(pending.items()):
+            if task.done():
+                task.result()
+                del pending[path]
+    for path in sessions(cfg["root"]):
+        state = read_state(path)
+        if state["state"] in ("completed", "partial") and not has_internal(path):
+            continue
+        if state.get("export_error"):
+            # Avoid retrying heavy exports on every pass of the daemon.
+            failed_at = parse_stamp(state["export_error"]["at"])
+            if executor and dt.datetime.now(UTC) < failed_at + dt.timedelta(seconds=60):
                 continue
-            collect(path, state, cfg)
-            if state.get("capture_to") and dt.datetime.now(UTC) >= parse_stamp(state["capture_to"]):
-                finalize(path, read_state(path))
-        except Exception as error:
-            state = read_state(path)
-            warning = redact(str(error))[0]
-            new_warning = warning not in state["warnings"]
-            if new_warning:
-                mark_gap(path, state, warning)
-            state["state"] = "interrupted"
-            save_state(path, state)
-            if new_warning:
-                print(f"collector session {state['session_id']}: {warning}", file=sys.stderr)
+        ready = state.get("capture_to") and dt.datetime.now(UTC) >= parse_stamp(state["capture_to"])
+        if executor and ready:
+            if path not in pending:
+                pending[path] = executor.submit(service_session, cfg, path)
+        else:
+            if not service_session(cfg, path, export=executor is None):
+                failed = True
+    return not failed
 
 
-def verify(path):
+def service_session(cfg, path, *, export=True):
+    try:
+        return process_session(cfg, path, export=export) is not False
+    except Exception as error:
+        # Keep collecting other sessions. finalize records detailed diagnostics.
+        print(f"collector session {path.name}: {type(error).__name__}", file=sys.stderr)
+        return False
+
+
+def check_archive(path, *, pending=False):
     manifest = path / "manifest.json"
     checksums = path / "checksums.sha256"
-    if not manifest.exists() or not checksums.exists():
+    if not manifest.is_file() or not checksums.is_file() or manifest.is_symlink() or checksums.is_symlink():
         raise RuntimeError("archive is not finalized")
     data = json.loads(manifest.read_text())
-    if data["state"] not in ("completed", "partial"):
+    if data["state"] != ("partial" if data.get("known_gaps") else "completed"):
         raise RuntimeError("archive is not finalized")
+    counts = data["record_counts"]
+    expected_files = {"manifest.json": None, "all.log": counts["all"], "lecture-only.log": counts["lecture_only"]}
+    for group in ("services", "system"):
+        for source, count in counts[group].items():
+            if count or (group == "services" and source in SERVICES[:8]):
+                expected_files[f"{group}/{source}.log"] = count
+    if (sum(counts["services"].values()) + sum(counts["system"].values()) != counts["all"]
+            or not 0 <= counts["lecture_only"] <= counts["all"]):
+        raise RuntimeError("inconsistent manifest counts")
     listed = set()
     for line in checksums.read_text().splitlines():
         expected, name = line.split("  ", 1)
         relative = Path(name)
-        if relative.is_absolute() or ".." in relative.parts or name in listed:
+        if relative.is_absolute() or ".." in relative.parts or name in listed or name not in expected_files:
             raise RuntimeError("invalid checksum path")
         listed.add(name)
         target = path / name
-        if target.is_symlink() or not target.is_file() or sha256_file(target) != expected:
+        if (target.is_symlink() or target.parent.is_symlink() or not target.is_file()
+                or sha256_file(target, expected_lines=expected_files[name]) != expected):
             raise RuntimeError("checksum mismatch: " + name)
-    actual = {str(file.relative_to(path)) for file in path.rglob("*") if file.is_file() and file.name != "checksums.sha256"}
-    if listed != actual:
+    actual = {str(file.relative_to(path)) for file in path.rglob("*") if file.is_file() or file.is_symlink()}
+    actual.discard("checksums.sha256")
+    if pending:
+        actual.difference_update((*INTERNAL_FILES, "state.json"))
+    if listed != actual or listed != set(expected_files):
         raise RuntimeError("checksum file list does not match archive contents")
+    return data
+
+
+def verify(path):
+    data = check_archive(path)
     print(json.dumps({"verified": True, "state": data["state"], "path": str(path)}))
 
 
@@ -754,42 +1073,51 @@ def main():
         verify(Path(args.path))
         return
     cfg = config(args.config)
-    with locked(cfg["root"]):
-        if args.command == "start":
-            start(cfg, args.lecture_id)
-        elif args.command == "status":
-            result = []
-            for path in sessions(cfg["root"]):
+    root = cfg["root"]
+    prepare_sqlite(root)
+    if args.command == "start":
+        start(cfg, args.lecture_id)
+    elif args.command == "status":
+        result = []
+        for path in sessions(root):
+            with session_lock(path, wait=False) as acquired:
                 state = read_state(path)
+                count = size = None
                 if state["state"] in ("completed", "partial"):
                     count = state["record_counts"]["all"]
                     size = (path / "all.log").stat().st_size
-                else:
-                    with db(path) as conn:
+                elif acquired:
+                    with db(path, existing=True) as conn:
                         count = conn.execute("SELECT count(*) FROM events").fetchone()[0]
                         size = conn.execute("SELECT coalesce(sum(length(cast(message AS blob))),0) FROM events").fetchone()[0]
                 result.append({"session_id": state["session_id"], "lecture_id": state["lecture_id"],
+                               "run_id": state.get("run_id"), "reserved_until": state.get("reserved_until"),
                                "state": "finalizing" if (path / "state.done").exists() else state["state"],
-                               "path": str(path), "records": count,
+                               "path": str(path), "records": count, "busy": not acquired,
                                "message_bytes": size, "last_event_at": state.get("last_event_at"),
-                               "known_gaps": len(state["known_gaps"]), "warnings": state["warnings"]})
-            print(json.dumps(result, ensure_ascii=False, indent=2))
-        elif args.command in ("stop", "recover"):
-            path = find_session(cfg["root"], args.session_id)
+                               "known_gaps": len(state["known_gaps"]), "warnings": state["warnings"],
+                               "export_error": state.get("export_error")})
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    elif args.command in ("stop", "recover"):
+        path = find_session(root, args.session_id)
+        with session_lock(path):
             (stop if args.command == "stop" else recover)(path, read_state(path))
-        elif args.command == "serve":
-            service_once(cfg)
-    if args.command == "serve" and not args.once:
+    elif args.once:
+        if not service_once(cfg):
+            raise RuntimeError("archive processing failed; inspect status")
+    else:
         if "control_socket" not in cfg:
             raise ValueError("control_socket is required for the collector service")
+        # Serve immediately, including when a previous process crashed mid-export.
         server = open_control_server(cfg)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            while True:
-                time.sleep(cfg.get("poll_seconds", 2))
-                with locked(cfg["root"]):
-                    service_once(cfg)
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="lecture-export") as executor:
+                pending = {}
+                while True:
+                    service_once(cfg, executor=executor, pending=pending)
+                    time.sleep(cfg.get("poll_seconds", 2))
         finally:
             server.shutdown()
             server.server_close()

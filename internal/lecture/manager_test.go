@@ -63,9 +63,11 @@ func TestStoppingEarlierRunKeepsResultsConsumerForNextRun(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	manager.running[7] = &resultConsumer{
-		queue:  "results",
-		runs:   map[string]struct{}{"first": {}},
-		cancel: cancel,
+		queue:      "results",
+		runs:       map[string]struct{}{"first": {}},
+		cancel:     cancel,
+		done:       ctx.Done(),
+		subscribed: true,
 	}
 	start := httptest.NewRecorder()
 	manager.StartLecture(start, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(

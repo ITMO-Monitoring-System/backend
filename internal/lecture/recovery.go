@@ -203,7 +203,7 @@ func (m *Manager) closeConsumers() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for id, current := range m.running {
-		current.cancel()
+		current.stop()
 		delete(m.running, id)
 	}
 }

@@ -7,7 +7,7 @@ import (
 )
 
 type DatasetRepository interface {
-	Get(ctx context.Context) ([]domain.UserFaces, error)
+	Get(ctx context.Context) ([]*domain.UserFaces, error)
 }
 
 type datasetService struct {

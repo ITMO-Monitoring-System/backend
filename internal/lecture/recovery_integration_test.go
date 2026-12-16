@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -19,49 +17,12 @@ import (
 
 	"monitoring_backend/internal/domain"
 	"monitoring_backend/internal/repository/postgres"
+	"monitoring_backend/internal/testutil"
 )
 
 func createIsolatedLectureDB(t *testing.T, ctx context.Context) *pgxpool.Pool {
 	t.Helper()
-	dsn := os.Getenv("ITMO_TEST_CATALOG_DSN")
-	if dsn == "" {
-		t.Skip("set ITMO_TEST_CATALOG_DSN to a disposable migrated database")
-	}
-	admin, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(admin.Close)
-	name := fmt.Sprintf("lecture_test_%d", time.Now().UnixNano())
-	if _, err := admin.Exec(ctx, "CREATE DATABASE "+name); err != nil {
-		t.Fatal(err)
-	}
-	cfg := admin.Config()
-	cfg.ConnConfig.Database = name
-	db, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		db.Close()
-		if _, err := admin.Exec(context.Background(), "DROP DATABASE "+name); err != nil {
-			t.Error(err)
-		}
-	})
-	paths, err := filepath.Glob("../../migrations/*.up.sql")
-	if err != nil || len(paths) == 0 {
-		t.Fatalf("migrations: %v", err)
-	}
-	for _, path := range paths {
-		contents, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.Exec(ctx, string(contents)); err != nil {
-			t.Fatalf("%s: %v", path, err)
-		}
-	}
-	return db
+	return testutil.NewLectureDB(t, ctx, "../../migrations")
 }
 
 func TestLectureRecovery(t *testing.T) {
@@ -283,7 +244,10 @@ func TestLectureRecovery(t *testing.T) {
 	})
 	t.Run("guarded runs share queue but stop independently", func(t *testing.T) {
 		guarded := NewManager(nil, "configured", repo)
-		guarded.consume = func(context.Context, string, int64, func(bool)) {}
+		guarded.consume = func(ctx context.Context, _ string, _ int64, onReady func(bool)) {
+			onReady(true)
+			<-ctx.Done()
+		}
 		defer guarded.closeConsumers()
 		check := func(handler http.HandlerFunc, run string, status int, content string) {
 			t.Helper()

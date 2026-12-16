@@ -4,20 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"monitoring_backend/internal/config"
 	"monitoring_backend/internal/domain"
 	"monitoring_backend/internal/http/handlers/visits"
 	"monitoring_backend/internal/ws"
 )
 
 type lectureVisitsRepository struct {
-	db *pgxpool.Pool
+	db    *pgxpool.Pool
+	zones config.LectureTimeZones
 }
 
 func (v *lectureVisitsRepository) GetRunObservations(ctx context.Context, teacherISU string, lectureID int64, runID string) (*visits.RunObservations, error) {
@@ -29,11 +30,12 @@ func (v *lectureVisitsRepository) GetRunObservations(ctx context.Context, teache
 
 	result := visits.RunObservations{LectureID: lectureID, RunID: runID, Items: []ws.UserVisitsLectureResponse{}}
 	err = tx.QueryRow(ctx, `
-		SELECT CASE WHEN r.interrupted THEN 'interrupted' WHEN r.finished THEN 'completed' ELSE 'running' END,
+		SELECT CASE WHEN r.interrupted THEN 'interrupted' WHEN r.finished THEN 'completed'
+			WHEN r.drain_requested_at IS NOT NULL THEN 'stopping' ELSE 'running' END,
             (SELECT count(*) FROM visits.observation_outcomes o WHERE o.lecture_id=r.lecture_id AND o.run_id=r.run_id AND o.outcome='rejected')
 		FROM universities_data.lecture_runs r
 		JOIN universities_data.lectures l ON l.id = r.lecture_id
-		WHERE l.id = $1 AND l.teacher_id = $2 AND r.run_id = $3
+		WHERE l.id = $1 AND l.teacher_id = $2 AND `+attendanceKeySQL+` = $3
 	`, lectureID, teacherISU, runID).Scan(&result.State, &result.RejectedCount)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -42,7 +44,7 @@ func (v *lectureVisitsRepository) GetRunObservations(ctx context.Context, teache
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT v.id, o.observed_at, max(o.observed_at) OVER (PARTITION BY o.user_id),
+		SELECT v.id, o.request_id, o.observed_at, max(o.observed_at) OVER (PARTITION BY o.user_id),
 		       u.isu, u.first_name, u.last_name, u.patronymic, sg.group_code
 		FROM visits.lecture_observations o
 		JOIN visits.lectures_visiting v USING (run_id, user_id)
@@ -60,7 +62,7 @@ func (v *lectureVisitsRepository) GetRunObservations(ctx context.Context, teache
 	defer rows.Close()
 	for rows.Next() {
 		item := ws.UserVisitsLectureResponse{LectureID: lectureID, RunID: runID}
-		if err := rows.Scan(&item.AttendanceID, &item.ObservedAt, &item.LastSeenAt, &item.User.ISU,
+		if err := rows.Scan(&item.AttendanceID, &item.RequestID, &item.ObservedAt, &item.LastSeenAt, &item.User.ISU,
 			&item.User.Name, &item.User.LastName, &item.User.Patronymic, &item.Group); err != nil {
 			return nil, err
 		}
@@ -73,9 +75,11 @@ func (v *lectureVisitsRepository) GetRunObservations(ctx context.Context, teache
 }
 
 func NewLectureVisitsRepository(db *pgxpool.Pool) *lectureVisitsRepository {
-	return &lectureVisitsRepository{
-		db: db,
-	}
+	return NewLectureVisitsRepositoryWithTimeZones(db, config.LectureTimeZones{})
+}
+
+func NewLectureVisitsRepositoryWithTimeZones(db *pgxpool.Pool, zones config.LectureTimeZones) *lectureVisitsRepository {
+	return &lectureVisitsRepository{db: db, zones: zones}
 }
 
 // reserveObservation serializes redeliveries of a v1 request on its unique key.
@@ -116,7 +120,7 @@ func reserveObservation(ctx context.Context, tx pgx.Tx, visit domain.LectureVisi
 	}
 	// A user deletion may already have cascaded through BOTH attendance tables.
 	// The durable outcome always wins, even if a replay supplies a different student.
-	result := &domain.RecordedObservation{RunID: visit.RunID, Duplicate: true}
+	result := &domain.RecordedObservation{RunID: visit.RunID, RequestID: visit.RequestID, Duplicate: true}
 	err = tx.QueryRow(ctx, `SELECT coalesce(reason,'') FROM visits.observation_outcomes
         WHERE lecture_id=$1 AND run_id=$2 AND request_id=$3`, visit.LectureID, visit.RunID, visit.RequestID).Scan(&result.RejectionReason)
 	if finished && errors.Is(err, pgx.ErrNoRows) {
@@ -146,7 +150,7 @@ func rejectObservation(ctx context.Context, tx pgx.Tx, visit domain.LectureVisit
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	return &domain.RecordedObservation{RunID: visit.RunID, RejectionReason: reason}, nil
+	return &domain.RecordedObservation{RunID: visit.RunID, RequestID: visit.RequestID, RejectionReason: reason}, nil
 }
 
 func missingStudent(err error) bool {
@@ -228,7 +232,7 @@ func (v *lectureVisitsRepository) Add(ctx context.Context, visit domain.LectureV
 }
 
 func readObservation(ctx context.Context, tx pgx.Tx, visit domain.LectureVisit, requestID string, duplicate bool) (*domain.RecordedObservation, error) {
-	result := &domain.RecordedObservation{RunID: visit.RunID, Duplicate: duplicate}
+	result := &domain.RecordedObservation{RunID: visit.RunID, RequestID: requestID, Duplicate: duplicate}
 	var storedLectureID int64
 	err := tx.QueryRow(ctx, `SELECT v.id, v.lecture_id, o.observed_at,
         (SELECT latest.observed_at FROM visits.lecture_observations latest
@@ -318,294 +322,6 @@ func (r *lectureVisitsRepository) ListVisitedSubjectsByISU(ctx context.Context, 
 	}
 
 	return subjects, nil
-}
-
-func (r *lectureVisitsRepository) ListStudentLecturesBySubject(ctx context.Context, isu string, subjectID int64, filter visits.GetLecturesFilter) ([]visits.LectureAttendance, int, error) {
-	isu = strings.TrimSpace(isu)
-	if isu == "" {
-		return nil, 0, fmt.Errorf("isu is empty")
-	}
-
-	order := "DESC"
-	if strings.ToLower(filter.Order) == "asc" {
-		order = "ASC"
-	}
-
-	limit := filter.PageSize
-	offset := (filter.Page - 1) * filter.PageSize
-
-	// 1) total (для пагинации): сколько лекций по subject у этого teacher/студента (без учёта снапшотов)
-	totalQuery := `
-		SELECT COUNT(*)
-		FROM universities_data.lectures l
-		WHERE l.subject_id = $1
-		  AND ($2::timestamptz IS NULL OR l.date >= $2)
-		  AND ($3::timestamptz IS NULL OR l.date <= $3)
-		  AND EXISTS (
-			  SELECT 1
-			  FROM visits.lectures_visiting lv
-			  WHERE lv.lecture_id = l.id
-			    AND lv.user_id = $4
-		  );
-	`
-
-	var total int
-	if err := r.db.QueryRow(ctx, totalQuery, subjectID, filter.DateFrom, filter.DateTo, isu).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-
-	// 2) list with present_seconds per lecture
-	// present_seconds считаем через LEAD(date) и суммирование разницы, если gap <= filter.GapSeconds
-	listQuery := fmt.Sprintf(`
-		WITH snaps AS (
-			SELECT
-				lv.lecture_id,
-				lv.observed_at AS snap_time,
-				LEAD(lv.observed_at) OVER (PARTITION BY lv.lecture_id, lv.run_id ORDER BY lv.observed_at) AS next_time
-			FROM visits.lecture_observation_history lv
-			JOIN universities_data.lectures l ON l.id = lv.lecture_id
-			WHERE lv.user_id = $1
-			  AND l.subject_id = $2
-			  AND ($3::timestamptz IS NULL OR l.date >= $3)
-			  AND ($4::timestamptz IS NULL OR l.date <= $4)
-		)
-		SELECT
-			l.id,
-			l.date,
-			l.teacher_id,
-			COALESCE(SUM(
-				CASE
-					WHEN s.next_time IS NOT NULL
-					 AND EXTRACT(EPOCH FROM (s.next_time - s.snap_time)) <= $5
-					THEN EXTRACT(EPOCH FROM (s.next_time - s.snap_time))
-					ELSE 0
-				END
-			), 0)::bigint AS present_seconds
-		FROM universities_data.lectures l
-		JOIN snaps s ON s.lecture_id = l.id
-		WHERE l.subject_id = $2
-		  AND ($3::timestamptz IS NULL OR l.date >= $3)
-		  AND ($4::timestamptz IS NULL OR l.date <= $4)
-		GROUP BY l.id, l.date, l.teacher_id
-		ORDER BY l.date %s, l.id %s
-		LIMIT $6 OFFSET $7;
-	`, order, order)
-
-	rows, err := r.db.Query(ctx, listQuery, isu, subjectID, filter.DateFrom, filter.DateTo, filter.GapSeconds, limit, offset)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-
-	items := make([]visits.LectureAttendance, 0)
-	for rows.Next() {
-		var it visits.LectureAttendance
-		if err := rows.Scan(&it.LectureID, &it.Date, &it.TeacherISU, &it.PresentSeconds); err != nil {
-			return nil, 0, err
-		}
-		items = append(items, it)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
-	}
-
-	return items, total, nil
-}
-
-func (r *lectureVisitsRepository) ListTeacherLecturesBySubject(
-	ctx context.Context,
-	teacherISU string,
-	subjectID int64,
-	filter visits.TeacherLecturesFilter,
-) ([]visits.TeacherLecture, int, error) {
-	order := "DESC"
-	if strings.ToLower(filter.Order) == "asc" {
-		order = "ASC"
-	}
-	limit := filter.PageSize
-	offset := (filter.Page - 1) * filter.PageSize
-
-	totalQuery := `
-		SELECT COUNT(*)
-		FROM universities_data.lectures l
-		WHERE l.teacher_id = $1
-		  AND l.subject_id = $2
-		  AND ($3::timestamptz IS NULL OR l.date >= $3)
-		  AND ($4::timestamptz IS NULL OR l.date <= $4);
-	`
-
-	var total int
-	if err := r.db.QueryRow(ctx, totalQuery, teacherISU, subjectID, filter.DateFrom, filter.DateTo).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-
-	listQuery := fmt.Sprintf(`
-		SELECT l.id, l.date
-		FROM universities_data.lectures l
-		WHERE l.teacher_id = $1
-		  AND l.subject_id = $2
-		  AND ($3::timestamptz IS NULL OR l.date >= $3)
-		  AND ($4::timestamptz IS NULL OR l.date <= $4)
-		ORDER BY l.date %s, l.id %s
-		LIMIT $5 OFFSET $6;
-	`, order, order)
-
-	rows, err := r.db.Query(ctx, listQuery, teacherISU, subjectID, filter.DateFrom, filter.DateTo, limit, offset)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-
-	items := make([]visits.TeacherLecture, 0)
-	for rows.Next() {
-		var it visits.TeacherLecture
-		if err := rows.Scan(&it.LectureID, &it.Date); err != nil {
-			return nil, 0, err
-		}
-		items = append(items, it)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
-	}
-
-	return items, total, nil
-}
-
-func (r *lectureVisitsRepository) ListLectureGroups(ctx context.Context, teacherISU string, lectureID int64) ([]string, error) {
-	// защита: преподаватель может смотреть только свои лекции
-	check := `
-		SELECT 1
-		FROM universities_data.lectures l
-		WHERE l.id = $1 AND l.teacher_id = $2;
-	`
-	var ok int
-	if err := r.db.QueryRow(ctx, check, lectureID, teacherISU).Scan(&ok); err != nil {
-		return nil, err
-	}
-
-	rows, err := r.db.Query(ctx, `
-		SELECT lg.group_id
-		FROM universities_data.lectures_groups lg
-		WHERE lg.lecture_id = $1
-		ORDER BY lg.group_id;
-	`, lectureID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var groups []string
-	for rows.Next() {
-		var g string
-		if err := rows.Scan(&g); err != nil {
-			return nil, err
-		}
-		groups = append(groups, g)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return groups, nil
-}
-
-func (r *lectureVisitsRepository) ListLectureGroupStudents(
-	ctx context.Context,
-	teacherISU string,
-	lectureID int64,
-	groupCode string,
-	page int,
-	pageSize int,
-	gapSeconds int,
-) ([]visits.StudentOnLecture, int, error) {
-	groupCode = strings.TrimSpace(groupCode)
-	limit := pageSize
-	offset := (page - 1) * pageSize
-
-	// защита: lecture принадлежит teacher и group реально привязана к lecture
-	check := `
-		SELECT 1
-		FROM universities_data.lectures l
-		JOIN universities_data.lectures_groups lg ON lg.lecture_id = l.id
-		WHERE l.id = $1 AND l.teacher_id = $2 AND lg.group_id = $3;
-	`
-	var ok int
-	if err := r.db.QueryRow(ctx, check, lectureID, teacherISU, groupCode).Scan(&ok); err != nil {
-		return nil, 0, err
-	}
-
-	totalQuery := `
-		SELECT COUNT(*)
-		FROM universities_data.students_groups sg
-		WHERE sg.group_code = $1;
-	`
-	var total int
-	if err := r.db.QueryRow(ctx, totalQuery, groupCode).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-
-	// presence per student for this lecture (gapSeconds controls stitching)
-	q := `
-		WITH group_students AS (
-			SELECT sg.user_id
-			FROM universities_data.students_groups sg
-			WHERE sg.group_code = $1
-		),
-		snaps AS (
-			SELECT
-				lv.user_id,
-				lv.observed_at AS snap_time,
-				LEAD(lv.observed_at) OVER (PARTITION BY lv.user_id, lv.run_id ORDER BY lv.observed_at) AS next_time
-			FROM visits.lecture_observation_history lv
-			JOIN group_students gs ON gs.user_id = lv.user_id
-			WHERE lv.lecture_id = $2
-		),
-		presence AS (
-			SELECT
-				s.user_id,
-				COALESCE(SUM(
-					CASE
-						WHEN s.next_time IS NOT NULL
-						 AND EXTRACT(EPOCH FROM (s.next_time - s.snap_time)) <= $3
-						THEN EXTRACT(EPOCH FROM (s.next_time - s.snap_time))
-						ELSE 0
-					END
-				), 0)::bigint AS present_seconds
-			FROM snaps s
-			GROUP BY s.user_id
-		)
-		SELECT
-			u.isu,
-			u.first_name,
-			u.last_name,
-			u.patronymic,
-			COALESCE(p.present_seconds, 0)::bigint AS present_seconds
-		FROM universities_data.students_groups sg
-		JOIN cores.users u ON u.isu = sg.user_id
-		LEFT JOIN presence p ON p.user_id = sg.user_id
-		WHERE sg.group_code = $1
-		ORDER BY u.last_name NULLS LAST, u.first_name NULLS LAST, u.patronymic NULLS LAST, u.isu
-		LIMIT $4 OFFSET $5;
-	`
-
-	rows, err := r.db.Query(ctx, q, groupCode, lectureID, gapSeconds, limit, offset)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-
-	items := make([]visits.StudentOnLecture, 0)
-	for rows.Next() {
-		var it visits.StudentOnLecture
-		if err := rows.Scan(&it.ISU, &it.FirstName, &it.LastName, &it.Patronymic, &it.PresentSeconds); err != nil {
-			return nil, 0, err
-		}
-		items = append(items, it)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
-	}
-
-	return items, total, nil
 }
 
 func (r *lectureVisitsRepository) ListTeacherSubjects(ctx context.Context, teacherISU string) ([]visits.SubjectDTO, error) {

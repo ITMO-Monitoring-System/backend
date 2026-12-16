@@ -63,6 +63,14 @@ with open(temp, "w", encoding="utf-8") as file:
     file.write("\n")
 os.replace(temp, path)
 PY
+sudo -H -u itmo-deploy python3 -B - "$project_dir/deploy" <<'PY'
+import sys
+from pathlib import Path
+deploy = Path(sys.argv[1])
+sys.path.insert(0, str(deploy))
+from lecture_logs import config, prepare_sqlite
+prepare_sqlite(config(deploy / "lecture-logs.json")["root"])
+PY
 install -m 0644 "$kit_dir/itmo-lecture-logs.service" /etc/systemd/system/itmo-lecture-logs.service
 usermod -aG systemd-journal itmo-deploy
 systemctl daemon-reload

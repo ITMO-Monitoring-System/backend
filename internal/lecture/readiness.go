@@ -85,7 +85,8 @@ func (m *Manager) Readiness(w http.ResponseWriter, r *http.Request) {
 		}
 		if current := m.running[run.LectureID]; current != nil {
 			_, tracked := current.runs[run.RunID]
-			session.Subscribed = tracked && current.subscribed.Load()
+			ready, _ := current.status()
+			session.Subscribed = tracked && ready
 		}
 		if session.Interrupted || !session.Subscribed || session.Recognizer != "running" {
 			report.Ready = false

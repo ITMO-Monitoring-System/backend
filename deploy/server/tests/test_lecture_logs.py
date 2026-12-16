@@ -12,6 +12,9 @@ import tempfile
 import threading
 import time
 import unittest
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
@@ -39,6 +42,8 @@ import json, os, sys
 from pathlib import Path
 events = json.loads(Path(os.environ['TEST_JOURNAL']).read_text())
 args = sys.argv[1:]
+if '--cursor' not in args and os.getenv('TEST_JOURNAL_FAILURE'):
+    sys.exit('temporary read failure')
 if '--cursor' in args:
     cursor = args[args.index('--cursor') + 1]
     events = [e for e in events if e.get('__CURSOR') == cursor]
@@ -62,7 +67,11 @@ for event in events:
     print(json.dumps(event))
 """)
         self.fake.chmod(0o700)
+        docker = root / "docker"
+        docker.write_text("#!/bin/sh\nexit 0\n")
+        docker.chmod(0o700)
         self.env = patch.dict(os.environ, {"LECTURE_LOGS_JOURNALCTL": str(self.fake),
+                                        "PATH": str(root) + os.pathsep + os.environ["PATH"],
                                         "TEST_JOURNAL": str(self.journal)})
         self.env.start()
         self.addCleanup(self.env.stop)
@@ -82,6 +91,10 @@ for event in events:
             self.entry("c8", now, "frontend", 'upstream failed, request: "GET /api/users/123?token=private HTTP/1.1"'),
         ]
         self.journal.write_text(json.dumps(self.events))
+
+    def request(self, action, lecture="12", run=None, **extra):
+        return {"action": action, "version": 2, "lecture_id": lecture, "run_id": run or str(uuid.uuid4()),
+                "expires_at": ll.stamp(datetime.now(timezone.utc) + timedelta(seconds=10)), **extra}
 
     def entry(self, cursor, ts, service, message):
         return {"__CURSOR": cursor, "__REALTIME_TIMESTAMP": str(ts), "_BOOT_ID": "boot-1",
@@ -153,17 +166,18 @@ for event in events:
 
     def test_deployment_and_new_lecture_cannot_start_together(self):
         root = self.cfg["root"]
-        request = {"action": "start", "lecture_id": "12"}
+        request = self.request("reserve")
         with ll.deployment_lock(root, exclusive=True):
             with self.assertRaisesRegex(ll.DeploymentDeferred, "deployment_in_progress"):
                 ll.control(self.cfg, request)
             self.assertEqual(list(ll.sessions(root)), [])
 
         ll.control(self.cfg, request)
-        ll.control(self.cfg, {"action": "start", "lecture_id": "123"})
-        ll.control(self.cfg, {"action": "stop", "lecture_id": "12"})
+        other = self.request("reserve", "123")
+        ll.control(self.cfg, other)
+        ll.control(self.cfg, {**request, "action": "finish"})
         self.assertEqual(ll.active_lectures(root), ["123"])
-        ll.control(self.cfg, {"action": "stop", "lecture_id": "123"})
+        ll.control(self.cfg, {**other, "action": "finish"})
         self.assertEqual(ll.active_lectures(root), [])
 
     def test_recover_marks_interruption(self):
@@ -181,6 +195,59 @@ for event in events:
         state = ll.read_state(path)
         self.assertEqual(state["state"], "interrupted")
         self.assertIn("free space", state["known_gaps"][0]["reason"])
+
+    def test_archive_resume_after_repeated_collection_failures_preserves_run_and_gaps(self):
+        key = self.request("reserve")
+        archive = ll.control(self.cfg, key)
+        path = Path(archive["path"])
+        ll.control(self.cfg, dict(key, action="activate", session_id=archive["session_id"]))
+        self.assertTrue(ll.service_once(self.cfg))
+        for index, fault in enumerate(("journal", "space", "journal")):
+            with self.subTest(fault=fault, index=index):
+                failure = (patch.dict(os.environ, TEST_JOURNAL_FAILURE="1")
+                           if fault == "journal" else patch.dict(self.cfg, min_free_bytes=10**20))
+                with failure, contextlib.redirect_stderr(io.StringIO()):
+                    self.assertFalse(ll.service_once(self.cfg))
+                interrupted = ll.read_state(path)
+                self.assertEqual(interrupted["state"], "interrupted")
+                self.assertTrue(interrupted["known_gaps"])
+                self.events.append(self.entry(f"resume-{index}", time.time_ns() // 1000, "backend", "resumed"))
+                self.journal.write_text(json.dumps(self.events))
+                self.assertTrue(ll.service_once(self.cfg))
+                state = ll.read_state(path)
+                self.assertEqual(state["last_cursor"], f"resume-{index}")
+                self.assertEqual(state["state"], "active")
+                self.assertEqual(state["known_gaps"], interrupted["known_gaps"])
+                self.assertEqual(state["warnings"], interrupted["warnings"])
+                self.assertEqual(ll.control(self.cfg, dict(key, action="inspect"))["session_id"],
+                                 archive["session_id"])
+                self.assertEqual(state["run_id"], key["run_id"])
+        self.assertEqual(list(ll.sessions(self.cfg["root"])), [path])
+        ll.control(self.cfg, dict(key, action="finish"))
+        self.assertTrue(ll.service_once(self.cfg))
+        self.assertEqual(ll.check_archive(path)["state"], "partial")
+
+    def test_archive_resume_on_successful_empty_poll_only_for_activated_open_run(self):
+        key = self.request("reserve")
+        archive = ll.control(self.cfg, key)
+        path = Path(archive["path"])
+        ll.control(self.cfg, dict(key, action="activate", session_id=archive["session_id"]))
+        self.assertTrue(ll.service_once(self.cfg))
+        with patch.dict(self.cfg, min_free_bytes=10**20), contextlib.redirect_stderr(io.StringIO()):
+            self.assertFalse(ll.service_once(self.cfg))
+        interrupted = ll.read_state(path)
+        for change in ({"activated_at": None}, {"ended_at": ll.stamp()},
+                       {"capture_to": ll.stamp(datetime.now(timezone.utc) + timedelta(seconds=60))},
+                       {"export_started": ll.stamp()}, {"export_error": {"stage": "write"}}):
+            with self.subTest(change=change):
+                ll.save_state(path, {**interrupted, **change})
+                ll.process_session(self.cfg, path, export=False)
+                self.assertEqual(ll.read_state(path)["state"], "interrupted")
+        interrupted.pop("ended_at")
+        interrupted.pop("capture_to")
+        ll.save_state(path, interrupted)
+        ll.process_session(self.cfg, path, export=False)
+        self.assertEqual(ll.control(self.cfg, dict(key, action="inspect"))["state"], "active")
 
     def test_command_interface_survives_process_restarts(self):
         installed_script = Path(self.temp.name) / "lecture_logs.py"
@@ -201,6 +268,122 @@ for event in events:
         self.assertEqual(json.loads(command("status"))[0]["state"], "completed")
         self.assertTrue(json.loads(command("verify", "--path", started["path"]))["verified"])
 
+    def test_registration_deadline_checked_again_after_slow_preflight(self):
+        request = self.request("reserve")
+        request["expires_at"] = ll.stamp(datetime.now(timezone.utc) + timedelta(milliseconds=30))
+        with patch.object(ll, "preflight", side_effect=lambda cfg: time.sleep(.06)):
+            with self.assertRaisesRegex(RuntimeError, "archive_request_expired"):
+                ll.control(self.cfg, request)
+        self.assertEqual(list(ll.sessions(self.cfg["root"])), [])
+        self.assertEqual(ll.active_lectures(self.cfg["root"]), [])
+
+    def test_legacy_client_can_finish_an_existing_manual_session_only(self):
+        path, session = self.begin(12)
+        key = {"lecture_id": "12"}
+        self.assertEqual(ll.control(self.cfg, dict(key, action="start"))["session_id"], session)
+        with self.assertRaises(ValueError):
+            ll.control(self.cfg, dict(key, action="stop"))
+        ll.control(self.cfg, dict(key, action="stop", requested_at=ll.stamp()))
+        self.assertEqual(ll.read_state(path)["state"], "finalizing")
+        with self.assertRaisesRegex(RuntimeError, "archive_protocol_v2_required"):
+            ll.control(self.cfg, dict(key, action="start"))
+
+    def test_expired_reservation_does_not_fence_deployments_or_revive_after_restart(self):
+        key = self.request("reserve")
+        with patch.object(ll, "RESERVATION_SECONDS", 0):
+            old = ll.control(self.cfg, key)
+        cfg = self.cfg.copy()
+        self.assertEqual(ll.active_lectures(cfg["root"]), [])
+        with self.assertRaisesRegex(RuntimeError, "archive_request_expired"):
+            ll.control(cfg, dict(key, action="activate", session_id=old["session_id"]))
+        current = ll.control(cfg, self.request("reserve"))
+        self.assertNotEqual(current["session_id"], old["session_id"])
+        ll.service_once(cfg)
+        with self.assertRaisesRegex(RuntimeError, "archive_run_closed"):
+            ll.control(cfg, key)
+        self.assertIsNotNone(ll.read_state(Path(old["path"]))["ended_at"])
+        self.assertEqual(ll.read_state(Path(current["path"]))["state"], "reserved")
+
+    def test_concurrent_reservations_duplicate_activation_and_timed_out_activation(self):
+        key = self.request("reserve")
+        both = threading.Barrier(2)
+        with patch.object(ll, "preflight", side_effect=lambda cfg: both.wait(2)), ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda _: ll.control(self.cfg, key), range(2)))
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(len(list(ll.sessions(self.cfg["root"]))), 1)
+        path = Path(results[0]["path"])
+        activate = dict(key, action="activate", session_id=results[0]["session_id"])
+        with self.assertRaisesRegex(RuntimeError, "archive_session_changed"):
+            ll.control(self.cfg, dict(activate, session_id="not-the-same"))
+        with ThreadPoolExecutor(2) as pool:
+            with ll.session_lock(path):
+                deadline = ll.stamp(datetime.now(timezone.utc) + timedelta(milliseconds=30))
+                late = pool.submit(ll.control, self.cfg, dict(activate, expires_at=deadline))
+                time.sleep(.06)
+            with self.assertRaisesRegex(RuntimeError, "archive_request_expired"):
+                late.result(timeout=2)
+            self.assertEqual(ll.read_state(path)["state"], "reserved")
+            activations = list(pool.map(lambda _: ll.control(self.cfg, activate), range(2)))
+            self.assertEqual(activations[0], activations[1])
+            self.assertEqual(activations[0]["state"], "active")
+            with ll.deployment_lock(self.cfg["root"], exclusive=True):
+                self.assertEqual(ll.active_lectures(self.cfg["root"]), ["12"])
+            stops = list(pool.map(lambda _: ll.control(self.cfg, dict(key, action="finish")), range(2)))
+            self.assertEqual(stops[0], stops[1])
+        self.assertEqual(ll.active_lectures(self.cfg["root"]), [])
+        with self.assertRaisesRegex(RuntimeError, "archive_run_closed"):
+            ll.control(self.cfg, activate)
+
+    def test_two_distinct_runs_cannot_both_claim_one_lecture(self):
+        requests = [self.request("reserve") for _ in range(2)]
+        both = threading.Barrier(2)
+        with patch.object(ll, "preflight", side_effect=lambda cfg: both.wait(2)), ThreadPoolExecutor(2) as pool:
+            tasks = [pool.submit(ll.control, self.cfg, request) for request in requests]
+        self.assertEqual(len([task for task in tasks if not task.exception()]), 1)
+        self.assertEqual([str(task.exception()) for task in tasks if task.exception()], ["another_archive_open"])
+        winner = next(task.result() for task in tasks if not task.exception())
+        loser = next(req for req in requests if req["run_id"] != winner["run_id"])
+        with self.assertRaisesRegex(RuntimeError, "archive_run_not_found"):
+            ll.control(self.cfg, dict(loser, action="finish"))
+        self.assertEqual(ll.read_state(Path(winner["path"]))["state"], "reserved")
+        self.assertEqual(len(list(ll.sessions(self.cfg["root"]))), 1)
+
+    def test_export_exclusive_and_live_collection_continues_during_publish(self):
+        self.cfg["post_roll_seconds"] = 60
+        path, _ = self.begin(12)
+        stopped = ll.stop_session(path, ll.read_state(path))
+        self.assertEqual((ll.parse_stamp(stopped["capture_to"]) - ll.parse_stamp(stopped["ended_at"])).total_seconds(), 60)
+        ll.service_once(self.cfg)
+        state = ll.read_state(path)
+        self.assertEqual(state["state"], "finalizing")
+        state["capture_to"] = ll.stamp()  # Advance only the test's post-roll boundary.
+        ll.save_state(path, state)
+        entered, release = threading.Event(), threading.Event()
+        real = ll.finalize
+
+        def delayed(*args, **kwargs):
+            entered.set()
+            self.assertTrue(release.wait(5))
+            real(*args, **kwargs)
+
+        with patch.object(ll, "finalize", side_effect=delayed) as publish, ThreadPoolExecutor(1) as pool:
+            pending = {}
+            try:
+                ll.service_once(self.cfg, executor=pool, pending=pending)
+                self.assertTrue(entered.wait(2))
+                other, _ = self.begin(12)
+                ll.service_once(self.cfg, executor=pool, pending=pending)
+                ll.service_once(self.cfg)  # Simulate another concurrent serve --once.
+                self.assertEqual(publish.call_count, 1)
+                self.assertEqual(ll.read_state(other)["last_cursor"], "c8")
+                self.assertEqual(ll.read_state(path)["state"], "finalizing")
+            finally:
+                release.set()
+        self.assertEqual(ll.read_state(path)["state"], "completed")
+        self.assertEqual(ll.read_state(other)["state"], "active")
+        with contextlib.redirect_stdout(io.StringIO()):
+            ll.verify(path)
+
     def test_button_control_keeps_previous_archive(self):
         self.cfg["control_socket"] = Path(self.temp.name) / "control" / "collector.sock"
         server = ll.open_control_server(self.cfg)
@@ -215,30 +398,39 @@ for event in events:
                 with client.makefile("r") as stream:
                     return json.loads(stream.readline())
 
-        first = command("start")
+        self.assertIn("v2_required", command("start")["error"])
+        first_key, second_key = str(uuid.uuid4()), str(uuid.uuid4())
+
+        def keyed(action, key, **extra):
+            return command(**self.request(action, run=key, **extra))
+
+        first = keyed("reserve", first_key)
         self.assertTrue(first["ok"])
-        self.assertEqual(command("start")["session_id"], first["session_id"])
+        self.assertEqual(keyed("reserve", first_key)["session_id"], first["session_id"])
+        self.assertEqual(keyed("activate", first_key, session_id=first["session_id"])["state"], "active")
+        self.assertFalse(keyed("reserve", second_key)["ok"])
+        self.assertFalse(command("stop", requested_at=ll.stamp())["ok"])
         first_path = Path(first["path"])
         ll.service_once(self.cfg)
-        first_stop_requested_at = ll.stamp()
-        self.assertEqual(command("stop", requested_at=first_stop_requested_at)["session_id"], first["session_id"])
+        self.assertEqual(keyed("finish", first_key)["session_id"], first["session_id"])
         ll.service_once(self.cfg)
         with contextlib.redirect_stdout(io.StringIO()):
             ll.verify(first_path)
         first_hash = hashlib.sha256((first_path / "all.log").read_bytes()).hexdigest()
 
-        second = command("start")
+        second = keyed("reserve", second_key)
         self.assertTrue(second["ok"])
+        self.assertEqual(keyed("activate", second_key, session_id=second["session_id"])["state"], "active")
         self.assertNotEqual(second["session_id"], first["session_id"])
         self.assertNotEqual(second["path"], first["path"])
-        delayed = command("stop", requested_at=first_stop_requested_at)
+        delayed = keyed("finish", first_key)
         self.assertTrue(delayed["ok"])
         self.assertEqual(delayed["session_id"], first["session_id"])
         self.assertFalse(command("stop", requested_at="2026-12-15T20:00:00")["ok"])
         self.assertEqual(ll.read_state(Path(second["path"]))["state"], "active")
         self.assertEqual(ll.active_lectures(self.cfg["root"]), ["12"])
         ll.service_once(self.cfg)
-        self.assertEqual(command("stop")["session_id"], second["session_id"])
+        self.assertEqual(keyed("finish", second_key)["session_id"], second["session_id"])
         ll.service_once(self.cfg)
         with contextlib.redirect_stdout(io.StringIO()):
             ll.verify(Path(second["path"]))

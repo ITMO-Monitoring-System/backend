@@ -52,11 +52,11 @@ func New(cfg *config.Config, db *pgxpool.Pool, jwtManager *jwt.JWTManager) *App 
 	groupRepo := postgres.NewGroupRepository(db)
 	sgRepo := postgres.NewStudentGroupRepository(db)
 	subjRepo := postgres.NewSubjectRepository(db)
-	lecRepo := postgres.NewLectureRepository(db)
+	lecRepo := postgres.NewLectureRepositoryWithTimeZones(db, cfg.LectureTimeZones)
 	pracRepo := postgres.NewPracticeRepository(db)
 	pracGroupRepo := postgres.NewPracticeGroupRepository(db)
 	datasetRepo := postgres.NewDatasetRepository(db)
-	lectureVisitsRepo := postgres.NewLectureVisitsRepository(db)
+	lectureVisitsRepo := postgres.NewLectureVisitsRepositoryWithTimeZones(db, cfg.LectureTimeZones)
 	consentRepo := postgres.NewConsentRepository(db)
 
 	// services

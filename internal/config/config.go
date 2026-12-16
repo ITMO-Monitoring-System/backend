@@ -4,13 +4,14 @@ import "time"
 
 // Config описывает все параметры приложения.
 type Config struct {
-	App        AppConfig        `toml:"app"`
-	HTTP       HTTPConfig       `toml:"http"`
-	Postgres   PostgresConfig   `toml:"postgres"`
-	Logger     LoggerConfig     `toml:"logger"`
-	Rabbit     RabbitConfig     `toml:"rabbit"`
-	JWT        JWTConfig        `toml:"jwt"`
-	FaceUpload FaceUploadConfig `toml:"face_upload"`
+	App              AppConfig        `toml:"app"`
+	HTTP             HTTPConfig       `toml:"http"`
+	Postgres         PostgresConfig   `toml:"postgres"`
+	Logger           LoggerConfig     `toml:"logger"`
+	Rabbit           RabbitConfig     `toml:"rabbit"`
+	JWT              JWTConfig        `toml:"jwt"`
+	FaceUpload       FaceUploadConfig `toml:"face_upload"`
+	LectureTimeZones LectureTimeZones `toml:"lecture_time_zones"`
 }
 
 // Keep three photos plus the multipart envelope below the gateway's 30 MiB limit.

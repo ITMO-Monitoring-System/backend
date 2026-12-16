@@ -20,13 +20,14 @@ const lectureCatalogQuery = `
  JOIN universities_data.lectures l USING (id)
 `
 
-func scanLecture(row pgx.CollectableRow) (domain.LectureCatalogItem, error) {
+func (r *lectureRepository) scanLecture(row pgx.CollectableRow) (domain.LectureCatalogItem, error) {
 	var item domain.LectureCatalogItem
 	err := row.Scan(
 		&item.ID, &item.Date, &item.SubjectID, &item.TeacherID,
 		&item.SubjectName, &item.GroupIDs, &item.DepartmentIDs, &item.DepartmentCodes,
 		&item.Status, &item.DurationMinutes, &item.Room, &item.Camera, &item.HasAttendance, &item.Revision,
 	)
+	item.TimeZone = r.zones.Zone(item.Room)
 	return item, err
 }
 
@@ -94,7 +95,7 @@ func (r *lectureRepository) SaveSchedule(ctx context.Context, schedule domain.Le
 			return err
 		}
 		var err error
-		result, err = getLectureCatalogItem(ctx, tx, id)
+		result, err = r.getLectureCatalogItem(ctx, tx, id)
 		return err
 	})
 	var pgErr *pgconn.PgError
@@ -193,12 +194,12 @@ type lectureCatalogQuerier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
-func getLectureCatalogItem(ctx context.Context, db lectureCatalogQuerier, id int64) (domain.LectureCatalogItem, error) {
+func (r *lectureRepository) getLectureCatalogItem(ctx context.Context, db lectureCatalogQuerier, id int64) (domain.LectureCatalogItem, error) {
 	rows, err := db.Query(ctx, lectureCatalogQuery+"WHERE c.id = $1", id)
 	if err != nil {
 		return domain.LectureCatalogItem{}, err
 	}
-	item, err := pgx.CollectExactlyOneRow(rows, scanLecture)
+	item, err := pgx.CollectExactlyOneRow(rows, r.scanLecture)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return item, domain.ErrLectureNotFound
 	}
@@ -206,7 +207,7 @@ func getLectureCatalogItem(ctx context.Context, db lectureCatalogQuerier, id int
 }
 
 func (r *lectureRepository) GetCatalogItem(ctx context.Context, id int64) (domain.LectureCatalogItem, error) {
-	return getLectureCatalogItem(ctx, r.db, id)
+	return r.getLectureCatalogItem(ctx, r.db, id)
 }
 
 func (r *lectureRepository) listCatalog(ctx context.Context, predicate string, args ...any) ([]domain.LectureCatalogItem, error) {
@@ -214,20 +215,31 @@ func (r *lectureRepository) listCatalog(ctx context.Context, predicate string, a
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, scanLecture)
+	return pgx.CollectRows(rows, r.scanLecture)
 }
 
-func (r *lectureRepository) ListCatalogByTeacher(ctx context.Context, teacherID string, from, to time.Time) ([]domain.LectureCatalogItem, error) {
-	var lower, upper any
-	if !from.IsZero() {
-		lower = from
+func (r *lectureRepository) ListCatalogByTeacher(ctx context.Context, teacherID string, from, to *domain.LectureCatalogBound) ([]domain.LectureCatalogItem, error) {
+	const localDay = `timezone(` + lectureZoneSQL + `, c.date)::date`
+	args := zoneArgs(r.zones)
+	args["teacher"] = teacherID
+	predicate := "c.teacher_id = @teacher"
+	if from != nil {
+		args["from"] = from.Time
+		if from.DateOnly {
+			predicate += " AND " + localDay + " >= @from::date"
+		} else {
+			predicate += " AND c.date >= @from"
+		}
 	}
-	if !to.IsZero() {
-		upper = to
+	if to != nil {
+		args["to"] = to.Time
+		if to.DateOnly {
+			predicate += " AND " + localDay + " <= @to::date"
+		} else {
+			predicate += " AND c.date <= @to"
+		}
 	}
-	return r.listCatalog(ctx, `c.teacher_id = $1
-        AND ($2::timestamptz IS NULL OR c.date >= $2)
-        AND ($3::timestamptz IS NULL OR c.date <= $3)`, teacherID, lower, upper)
+	return r.listCatalog(ctx, predicate, args)
 }
 
 func (r *lectureRepository) ListCatalogBySubject(ctx context.Context, subjectID int64, from, to time.Time) ([]domain.LectureCatalogItem, error) {
